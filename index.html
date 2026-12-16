@@ -302,15 +302,18 @@
 
           <div id="ref-images-preview" class="hidden grid grid-cols-4 gap-2"></div>
 
-          <div id="ref-mode-row" class="hidden flex items-center gap-1.5 pt-0.5">
-            <button type="button" data-ref-mode="subject" class="ref-mode-btn flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-all bg-cyan-500/20 border-cyan-500/50 text-cyan-200">
+          <div id="ref-mode-row" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5">
+            <button type="button" data-ref-mode="exact" class="ref-mode-btn py-1.5 px-1.5 rounded-lg text-[10px] font-bold border transition-all bg-cyan-500/20 border-cyan-500/50 text-cyan-200 whitespace-nowrap">
+              Sát mẫu
+            </button>
+            <button type="button" data-ref-mode="edit" class="ref-mode-btn py-1.5 px-1.5 rounded-lg text-[10px] font-bold border transition-all bg-surface-950 border-zinc-800 text-zinc-400 whitespace-nowrap">
+              Chỉnh sửa
+            </button>
+            <button type="button" data-ref-mode="subject" class="ref-mode-btn py-1.5 px-1.5 rounded-lg text-[10px] font-bold border transition-all bg-surface-950 border-zinc-800 text-zinc-400 whitespace-nowrap">
               Giữ nhân vật
             </button>
-            <button type="button" data-ref-mode="style" class="ref-mode-btn flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-all bg-surface-950 border-zinc-800 text-zinc-400">
-              Theo phong cách
-            </button>
-            <button type="button" data-ref-mode="edit" class="ref-mode-btn flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-all bg-surface-950 border-zinc-800 text-zinc-400">
-              Chỉnh sửa ảnh
+            <button type="button" data-ref-mode="style" class="ref-mode-btn py-1.5 px-1.5 rounded-lg text-[10px] font-bold border transition-all bg-surface-950 border-zinc-800 text-zinc-400 whitespace-nowrap">
+              Theo style
             </button>
           </div>
         </div>
@@ -997,7 +1000,7 @@
       cfQuality: 'balanced',
       smartEnhance: true,
       referenceImages: [],
-      refMode: 'subject',
+      refMode: 'exact',
       lastUnderstoodVi: '',
       lightboxItem: null,
       filters: { brightness: 100, contrast: 100, saturate: 100, warmth: 0 },
@@ -1740,7 +1743,7 @@
             body: JSON.stringify({
               action: 'translate',
               prompt: rawPrompt.slice(0, 1200),
-              enhance: state.smartEnhance,
+              enhance: state.smartEnhance && state.referenceImages.length === 0,
               styleName: (STYLES.find(st => st.id === state.selectedStyle) || {}).name || '',
               cfAccountId: (state.cloudflare.accountId || '').trim(),
               cfApiToken: (state.cloudflare.apiToken || '').trim(),
@@ -1818,18 +1821,24 @@
 
     function buildFullPrompt(translatedPrompt, styleId, negativePrompt) {
       const styleObj = STYLES.find(s => s.id === styleId) || STYLES[0];
-      let base = translatedPrompt.trim();
+      const clean = translatedPrompt.trim();
       if (state.referenceImages.length > 0) {
+        if (state.refMode === 'exact') {
+          return `Faithfully recreate image 0 while strictly preserving the exact same pose, body orientation, camera angle, framing, lighting, and natural human anatomy. ${clean}. Sharp details, clean natural proportions.`;
+        }
+        if (state.refMode === 'edit') {
+          return `Edit image 0 while keeping the same pose, camera angle, and natural human anatomy: ${clean}. High fidelity, seamless realistic integration.`;
+        }
         if (state.refMode === 'subject') {
-          base = `Keep the main subject and identity from image 0, and place them in this scene: ${base}`;
-        } else if (state.refMode === 'style') {
-          base = `Apply the artistic style, color palette, and lighting of image 0 to create: ${base}`;
-        } else if (state.refMode === 'edit') {
-          base = `Edit image 0 according to these instructions: ${base}`;
+          return `Keep the exact same person and natural proportions from image 0, placed in this scene: ${clean}, ${styleObj.en}, natural anatomy, crisp focus.`;
+        }
+        if (state.refMode === 'style') {
+          return `Apply the artistic style, color palette, and lighting of image 0 to create: ${clean}, ${styleObj.en}, crisp focus.`;
         }
       }
-      let combined = `${base}, ${styleObj.en}, masterpiece, high quality`;
-      if (negativePrompt && negativePrompt.trim()) {
+      let combined = `${clean}, ${styleObj.en}, sharp focus, natural proportions`;
+      // Do NOT append Vietnamese ". Avoid: ..." into Cloudflare FLUX models (confuses FLUX tokenizer)
+      if (state.engine !== 'cloudflare' && state.engine !== 'vercel' && negativePrompt && negativePrompt.trim()) {
         combined += `. Avoid: ${negativePrompt.trim()}`;
       }
       return combined;
@@ -1856,7 +1865,7 @@
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(img, 0, 0, w, h);
-            resolve(c.toDataURL('image/jpeg', 0.88));
+            resolve(c.toDataURL('image/jpeg', 0.92));
           } catch (err) {
             reject(err);
           }
@@ -1872,7 +1881,7 @@
         return;
       }
       try {
-        const resized = await resizeImageToRefDataUrl(srcUrl, 480);
+        const resized = await resizeImageToRefDataUrl(srcUrl, 504);
         state.referenceImages.push({
           id: `ref-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
           name,
@@ -1916,7 +1925,7 @@
 
       document.querySelectorAll('.ref-mode-btn').forEach(btn => {
         const active = btn.dataset.refMode === state.refMode;
-        btn.className = `ref-mode-btn flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-all ${
+        btn.className = `ref-mode-btn py-1.5 px-1.5 rounded-lg text-[10px] font-bold border transition-all whitespace-nowrap ${
           active ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200' : 'bg-surface-950 border-zinc-800 text-zinc-400'
         }`;
       });

@@ -137,6 +137,7 @@ export default async function handler(req, res) {
         form.append('height', String(clampedH));
         if (useFlux2Dev) {
           form.append('steps', '25');
+          form.append('guidance', validRefs.length > 0 ? '3.5' : '4.0');
         }
         if (seed !== undefined && !Number.isNaN(Number(seed))) {
           form.append('seed', String(Math.max(1, Math.floor(Math.abs(Number(seed))))));
