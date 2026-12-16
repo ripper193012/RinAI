@@ -39,8 +39,7 @@ export default async function handler(req, res) {
           Authorization: `Bearer ${apiToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ prompt, num_steps: Math.min(8, Math.max(1, Number(steps) || 4)) }),
-      });
+          body: JSON.stringify({ prompt, steps: Math.min(8, Math.max(1, Number(steps) || 4)) }),      });
       if (!r.ok) {
         const errTxt = await r.text().catch(() => '');
         return res.status(r.status).json({ error: `Cloudflare AI lỗi (${r.status}): ${errTxt.slice(0, 140)}` });
