@@ -609,6 +609,13 @@
       </div>
 
       <div class="space-y-2" id="engine-options">
+        <label class="flex items-start gap-3 p-3 rounded-xl bg-surface-950 border border-orange-500/40 cursor-pointer">
+          <input type="radio" name="ai-engine" value="cloudflare" class="mt-0.5 text-orange-400 focus:ring-0" />
+          <div class="text-xs">
+            <span class="font-bold text-orange-300 block">Cloudflare Workers AI — Flux (~170 ảnh miễn phí/ngày)</span>
+            <span class="text-zinc-400 block mt-0.5">Chạy qua <code>/api/generate</code> trên Vercel, cực nhanh và không bị chờ 45 giây.</span>
+          </div>
+        </label>
         <label class="flex items-start gap-3 p-3 rounded-xl bg-surface-950 border border-zinc-800 cursor-pointer">
           <input type="radio" name="ai-engine" value="vercel" class="mt-0.5 text-violet-500 focus:ring-0" />
           <div class="text-xs">
@@ -651,6 +658,14 @@
             <span class="text-zinc-400 block mt-0.5">Vẽ nghệ thuật số ngay trên điện thoại, không cần API key.</span>
           </div>
         </label>
+      </div>
+
+      <div id="cloudflare-section" class="hidden space-y-2 pt-2 border-t border-zinc-800">
+        <label for="cf-account-input" class="text-xs font-semibold text-zinc-300 block">Cloudflare Account ID</label>
+        <input id="cf-account-input" type="text" placeholder="Để trống nếu đã cài sẵn trên Vercel..." class="w-full rounded-xl bg-surface-950 border border-zinc-800 focus:border-orange-500 px-3 py-2 text-xs text-zinc-100 font-mono outline-none" />
+        <label for="cf-token-input" class="text-xs font-semibold text-zinc-300 block">Cloudflare Workers AI API Token</label>
+        <input id="cf-token-input" type="password" placeholder="Để trống nếu đã cài sẵn trên Vercel..." class="w-full rounded-xl bg-surface-950 border border-zinc-800 focus:border-orange-500 px-3 py-2 text-xs text-zinc-100 font-mono outline-none" />
+        <p class="text-[10px] text-zinc-400 leading-relaxed">Lấy miễn phí tại <strong>dash.cloudflare.com → AI → Workers AI → Use REST API</strong> (10.000 Neurons/ngày ≈ 170 ảnh Flux).</p>
       </div>
 
       <div id="custom-endpoint-section" class="hidden space-y-2 pt-2 border-t border-zinc-800">
@@ -876,6 +891,7 @@
       engine: 'auto',
       apiKeys: { pollinations: '', gemini: '', custom: '' },
       customApi: { url: '', model: '' },
+      cloudflare: { accountId: '', apiToken: '' },
       lightboxItem: null,
       filters: { brightness: 100, contrast: 100, saturate: 100, warmth: 0 },
     };
@@ -1082,6 +1098,7 @@
           if (parsed.engine) state.engine = parsed.engine;
           if (parsed.apiKeys) state.apiKeys = { ...state.apiKeys, ...parsed.apiKeys };
           if (parsed.customApi) state.customApi = { ...state.customApi, ...parsed.customApi };
+          if (parsed.cloudflare) state.cloudflare = { ...state.cloudflare, ...parsed.cloudflare };
           if (parsed.selectedStyle) state.selectedStyle = parsed.selectedStyle;
           if (parsed.selectedRatio) state.selectedRatio = parsed.selectedRatio;
           if (parsed.selectedModel) state.selectedModel = parsed.selectedModel;
@@ -1119,6 +1136,7 @@
           engine: state.engine,
           apiKeys: state.apiKeys,
           customApi: state.customApi,
+          cloudflare: state.cloudflare,
           selectedStyle: state.selectedStyle,
           selectedRatio: state.selectedRatio,
           selectedModel: state.selectedModel,
@@ -1594,6 +1612,34 @@
       const fullPrompt = buildFullPrompt(translated, styleId, negativePrompt);
       const modelParam = state.selectedModel || 'flux';
 
+      if (state.engine === 'cloudflare') {
+        try {
+          const resp = await fetch('/api/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider: 'cloudflare',
+              prompt: fullPrompt,
+              steps: 4,
+              cfAccountId: (state.cloudflare.accountId || '').trim(),
+              cfApiToken: (state.cloudflare.apiToken || '').trim(),
+            }),
+          });
+          if (!resp.ok) {
+            let msg = `Lỗi Cloudflare AI (${resp.status})`;
+            try { const errData = await resp.json(); if (errData?.error) msg = errData.error; } catch (e) {}
+            throw new Error(msg);
+          }
+          const data = await resp.json();
+          if (data?.image) {
+            return { src: data.image, engineUsed: 'Cloudflare Flux', translatedPrompt: translated };
+          }
+          throw new Error('Cloudflare Workers AI không trả về dữ liệu ảnh.');
+        } catch (err) {
+          throw new Error(err.message || 'Cần deploy gói rinai-vercel.zip lên Vercel để chạy Cloudflare Workers AI.');
+        }
+      }
+
       if (state.engine === 'vercel') {
         try {
           const resp = await fetch('/api/generate', {
@@ -1935,6 +1981,7 @@
       const label = document.getElementById('engine-status-label');
       const dot = document.getElementById('engine-status-dot');
       const map = {
+        cloudflare: { text: 'Cloudflare', color: 'bg-orange-400 shadow-[0_0_8px_rgba(251,146,60,0.8)]' },
         vercel: { text: 'Vercel Pro', color: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]' },
         auto: { text: 'Tự động', color: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]' },
         pollinations: { text: 'Flux API', color: 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]' },
@@ -2227,10 +2274,17 @@
     function updateSettingsApiVisibility(engineVal) {
       const sec = document.getElementById('api-key-section');
       const customSec = document.getElementById('custom-endpoint-section');
+      const cfSec = document.getElementById('cloudflare-section');
       const label = document.getElementById('api-key-label');
       const input = document.getElementById('api-key-input');
       customSec.classList.add('hidden');
-      if (engineVal === 'pollinations') {
+      if (cfSec) cfSec.classList.add('hidden');
+      if (engineVal === 'cloudflare') {
+        sec.classList.add('hidden');
+        if (cfSec) cfSec.classList.remove('hidden');
+        document.getElementById('cf-account-input').value = state.cloudflare.accountId || '';
+        document.getElementById('cf-token-input').value = state.cloudflare.apiToken || '';
+      } else if (engineVal === 'pollinations') {
         sec.classList.remove('hidden');
         label.textContent = 'Pollinations API Key';
         input.value = state.apiKeys.pollinations;
@@ -2885,6 +2939,10 @@
         if (checked) {
           state.engine = checked.value;
           const keyVal = document.getElementById('api-key-input').value.trim();
+          if (state.engine === 'cloudflare') {
+            state.cloudflare.accountId = document.getElementById('cf-account-input').value.trim();
+            state.cloudflare.apiToken = document.getElementById('cf-token-input').value.trim();
+          }
           if (state.engine === 'pollinations') state.apiKeys.pollinations = keyVal;
           if (state.engine === 'gemini') state.apiKeys.gemini = keyVal;
           if (state.engine === 'custom') {
