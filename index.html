@@ -631,6 +631,7 @@
           excelDebts: [],
           excelSales: [],
           excelPayouts: [],
+          bizDocs: { imports: [], debts: [], sales: [], payouts: [] },
           aiChats: [
             {
               id: 'chat_1',
@@ -663,6 +664,8 @@
         bizPlatformFilter: 'all',
         bizDateFrom: '',
         bizDateTo: '',
+        bizFolderSearch: '',
+        activeBizDocId: { imports: null, debts: null, sales: null, payouts: null },
         driveViewMode: 'grid',
         driveSort: 'name',
         driveTypeFilter: 'all',
@@ -692,6 +695,14 @@
               if (!Array.isArray(parsed.excelDebts)) parsed.excelDebts = [];
               if (!Array.isArray(parsed.excelSales)) parsed.excelSales = [];
               if (!Array.isArray(parsed.excelPayouts)) parsed.excelPayouts = [];
+              if (!parsed.bizDocs || typeof parsed.bizDocs !== 'object') parsed.bizDocs = { imports: [], debts: [], sales: [], payouts: [] };
+              ['imports','debts','sales','payouts'].forEach(k => { if (!Array.isArray(parsed.bizDocs[k])) parsed.bizDocs[k] = []; });
+              const legacyMap = { imports: parsed.excelImports, debts: parsed.excelDebts, sales: parsed.excelSales, payouts: parsed.excelPayouts };
+              Object.entries(legacyMap).forEach(([k, arr]) => {
+                if (arr.length && !parsed.bizDocs[k].length) {
+                  parsed.bizDocs[k].push({ id: uid('bdoc'), title: 'Sổ mặc định', createdAt: Date.now(), updatedAt: Date.now(), rows: arr });
+                }
+              });
               parsed.cloud = parsed.cloud || {};
               if (!parsed.cloud.supabaseUrl) parsed.cloud.supabaseUrl = 'https://phsryajwbullafdpsbsw.supabase.co';
               if (!parsed.cloud.supabaseKey) parsed.cloud.supabaseKey = 'sb_publishable_3jvRdarRFTQ3AFvZNEWcew_7V14vGmi';
@@ -1692,7 +1703,7 @@
         }
       }
 
-      // 4C. QUẢN LÝ KINH DOANH — MỖI YÊU CẦU 1 TAB RIÊNG BIỆT (HỖ TRỢ MỞ TAB TRÌNH DUYỆT MỚI)
+      // 4C. QUẢN LÝ KINH DOANH — DẠNG KHO LƯU TRỮ SỔ (MỖI MỤC 1 TAB RIÊNG, MỞ SỔ RA MỚI LÀM VIỆC)
       const BIZ_PLATFORMS = ['Shopee', 'TikTok Shop', 'Lazada', 'Facebook', 'Zalo', 'Bán lẻ', 'Khác'];
       const BIZ_DEBT_STATUSES = ['Còn nợ', 'Trả 1 phần', 'Đã trả đủ', 'Quá hạn'];
       const BIZ_SALE_STATUSES = ['Hoàn thành', 'Đang giao', 'Hoàn / Trả hàng', 'Hàng hỏng', 'Đã hủy'];
@@ -1700,17 +1711,27 @@
       const BIZ_VAT_IMP_STATUSES = ['Chưa có HĐ', 'Có HĐ VAT', 'Không VAT'];
       const BIZ_VAT_SALE_STATUSES = ['Chưa xuất VAT', 'Đã xuất VAT', 'Không xuất'];
 
-      function ensureBizArrays() {
-        if (!Array.isArray(db.excelImports)) db.excelImports = [];
-        if (!Array.isArray(db.excelDebts)) db.excelDebts = [];
-        if (!Array.isArray(db.excelSales)) db.excelSales = [];
-        if (!Array.isArray(db.excelPayouts)) db.excelPayouts = [];
+      function ensureBizDocs() {
+        if (!db.bizDocs || typeof db.bizDocs !== 'object') db.bizDocs = { imports: [], debts: [], sales: [], payouts: [] };
+        ['imports', 'debts', 'sales', 'payouts'].forEach(k => {
+          if (!Array.isArray(db.bizDocs[k])) db.bizDocs[k] = [];
+        });
+        if (!ui.activeBizDocId || typeof ui.activeBizDocId !== 'object') {
+          ui.activeBizDocId = { imports: null, debts: null, sales: null, payouts: null };
+        }
       }
 
-      function openSectionInNewTab(viewId) {
+      function getAllBizRows(mode) {
+        ensureBizDocs();
+        return db.bizDocs[mode].flatMap(d => d.rows || []);
+      }
+
+      function openSectionInNewTab(viewId, docId = '') {
         try {
           const url = new URL(window.location.href);
           url.searchParams.set('view', viewId);
+          if (docId) url.searchParams.set('doc', docId);
+          else url.searchParams.delete('doc');
           window.open(url.toString(), '_blank', 'noopener');
         } catch (_) {
           toast('Không thể mở tab mới trong trình duyệt này.', 'error');
@@ -1752,6 +1773,28 @@
         return { gross, f1, f2, f3, f4, totalDeducted, netReceived: gross - totalDeducted };
       }
 
+      function calcDocSummary(mode, doc) {
+        const rows = doc.rows || [];
+        if (mode === 'imports') {
+          let total = 0, rem = 0;
+          rows.forEach(r => { const m = calcBizImport(r); total += m.total; if (m.remaining > 0) rem += m.remaining; });
+          return { count: rows.length, mainLabel: 'Tổng nhập', mainVal: fmtVnd(total), subLabel: 'Còn nợ', subVal: fmtVnd(rem), subWarn: rem > 0 };
+        }
+        if (mode === 'debts') {
+          let total = 0, rem = 0;
+          rows.forEach(r => { const m = calcBizDebt(r); total += m.total; if (m.remaining > 0) rem += m.remaining; });
+          return { count: rows.length, mainLabel: 'Tổng nợ', mainVal: fmtVnd(total), subLabel: 'Còn nợ', subVal: fmtVnd(rem), subWarn: rem > 0 };
+        }
+        if (mode === 'sales') {
+          let rev = 0, bad = 0;
+          rows.forEach(r => { const m = calcBizSale(r); rev += m.netRevenue; bad += (m.ret + m.dmg); });
+          return { count: rows.length, mainLabel: 'Doanh thu', mainVal: fmtVnd(rev), subLabel: 'Trả/Hỏng', subVal: `${bad} SP`, subWarn: bad > 0 };
+        }
+        let net = 0, fees = 0;
+        rows.forEach(r => { const m = calcBizPayout(r); net += m.netReceived; fees += m.totalDeducted; });
+        return { count: rows.length, mainLabel: 'Thực nhận', mainVal: fmtVnd(net), subLabel: 'Phí trừ', subVal: fmtVnd(fees), subWarn: fees > 0 };
+      }
+
       function getBizBadgeCls(st) {
         if (['Đã trả đủ', 'Hoàn thành', 'Đã về ví/NH'].includes(st)) return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
         if (['Trả 1 phần', 'Đang giao', 'Chờ đối soát'].includes(st)) return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
@@ -1765,7 +1808,7 @@
         const pf = ui.bizPlatformFilter || 'all';
         const dFrom = ui.bizDateFrom || '';
         const dTo = ui.bizDateTo || '';
-        return list.filter(r => {
+        return (list || []).filter(r => {
           const dv = r.importDate || r.date || r.saleDate || r.payoutDate || '';
           if (dFrom && (!dv || dv < dFrom)) return false;
           if (dTo && (!dv || dv > dTo)) return false;
@@ -1784,7 +1827,12 @@
       }
 
       function computeBizStats() {
-        ensureBizArrays();
+        ensureBizDocs();
+        const allImports = getAllBizRows('imports');
+        const allDebts = getAllBizRows('debts');
+        const allSales = getAllBizRows('sales');
+        const allPayouts = getAllBizRows('payouts');
+
         let totalImportVal = 0, totalImportQty = 0, importDebt = 0;
         const supMap = {};
         const touchSup = (name, info) => {
@@ -1793,7 +1841,7 @@
           if (info && !supMap[k].info) supMap[k].info = info;
           return supMap[k];
         };
-        db.excelImports.forEach(r => {
+        allImports.forEach(r => {
           const m = calcBizImport(r);
           totalImportVal += m.total; totalImportQty += m.qty;
           if (m.remaining > 0) importDebt += m.remaining;
@@ -1801,7 +1849,7 @@
           s.impTotal += m.total; s.impPaid += m.paid;
         });
         let debtRemain = 0;
-        db.excelDebts.forEach(r => {
+        allDebts.forEach(r => {
           const m = calcBizDebt(r);
           if (m.remaining > 0) debtRemain += m.remaining;
           const s = touchSup(r.supplier, '');
@@ -1814,27 +1862,48 @@
           if (!chMap[k]) chMap[k] = { platform: pf || 'Khác', shop: shop || 'Chung', orders: 0, netQty: 0, retDmg: 0, salesRev: 0, fees: 0, net: 0 };
           return chMap[k];
         };
-        db.excelSales.forEach(r => {
+        allSales.forEach(r => {
           const m = calcBizSale(r);
           totalSaleRev += m.netRevenue; totalSaleQty += m.netQty; totalRetQty += m.ret; totalDmgQty += m.dmg;
           const c = touchCh(r.platform, r.shopName);
           c.orders += 1; c.netQty += m.netQty; c.retDmg += (m.ret + m.dmg); c.salesRev += m.netRevenue;
         });
         let totalFees = 0, totalNet = 0;
-        db.excelPayouts.forEach(r => {
+        allPayouts.forEach(r => {
           const m = calcBizPayout(r);
           totalFees += m.totalDeducted; totalNet += m.netReceived;
           const c = touchCh(r.platform, r.shopName);
           c.fees += m.totalDeducted; c.net += m.netReceived;
         });
-        const activeDebt = db.excelDebts.length ? debtRemain : importDebt;
+        const activeDebt = allDebts.length ? debtRemain : importDebt;
         const estProfit = (totalNet > 0 ? totalNet : totalSaleRev) - totalImportVal;
-        return { totalImportVal, totalImportQty, activeDebt, totalSaleRev, totalSaleQty, totalRetQty, totalDmgQty, totalFees, totalNet, estProfit, suppliers: Object.values(supMap), channels: Object.values(chMap) };
+        return {
+          totalImportVal, totalImportQty, activeDebt, totalSaleRev, totalSaleQty, totalRetQty, totalDmgQty, totalFees, totalNet, estProfit,
+          suppliers: Object.values(supMap), channels: Object.values(chMap),
+          counts: { imports: allImports.length, debts: allDebts.length, sales: allSales.length, payouts: allPayouts.length }
+        };
+      }
+
+      function mapBizRowsForExport(mode, rows) {
+        if (mode === 'imports') return rows.map((r, i) => { const m = calcBizImport(r); return { 'STT': i+1, 'Ngày nhập': r.importDate||'', 'Mã đơn/HĐ': r.invoiceNo||'', 'Mã hàng': r.sku||'', 'Tên hàng': r.name||'', 'Nhà cung cấp': r.supplier||'', 'Thông tin NCC': r.supplierInfo||'', 'SL': m.qty, 'Giá nhập': m.price, 'Thuế %': m.tax, 'Giá vốn/SP': Math.round(m.unitCost), 'Thành tiền': Math.round(m.total), 'Đã trả': m.paid, 'Còn nợ': Math.round(m.remaining), 'Số HĐ VAT': r.vatInvoiceNo||'', 'Trạng thái VAT': r.vatStatus||'Chưa có HĐ', 'Ghi chú': r.note||'' }; });
+        if (mode === 'debts') return rows.map((r, i) => { const m = calcBizDebt(r); return { 'STT': i+1, 'Ngày': r.date||'', 'Nhà cung cấp': r.supplier||'', 'Mã đơn nhập': r.importOrderCode||'', 'Trả cho hóa đơn': r.invoiceRef||'', 'Mã hàng': r.sku||'', 'Tổng tiền': m.total, 'Đã trả': m.paid, 'Còn nợ': m.remaining, 'Trạng thái': r.status||'Còn nợ', 'Ngày trả': r.lastPayDate||'', 'Ghi chú': r.note||'' }; });
+        if (mode === 'sales') return rows.map((r, i) => { const m = calcBizSale(r); return { 'STT': i+1, 'Ngày bán': r.saleDate||'', 'Mã đơn': r.orderCode||'', 'Sàn': r.platform||'', 'Shop': r.shopName||'', 'Mã hàng': r.sku||'', 'Tên hàng': r.name||'', 'SL bán': m.qty, 'Giá bán': m.salePrice, 'Trả về': m.ret, 'Hàng hỏng': m.dmg, 'Thực bán': m.netQty, 'Thành tiền': Math.round(m.netRevenue), 'Trạng thái': r.orderStatus||'Hoàn thành', 'Số HĐ VAT': r.vatInvoiceNo||'', 'Trạng thái VAT': r.vatStatus||'Chưa xuất VAT', 'Ghi chú': r.note||'' }; });
+        return rows.map((r, i) => { const m = calcBizPayout(r); return { 'STT': i+1, 'Ngày về': r.payoutDate||'', 'Sàn': r.platform||'', 'Shop': r.shopName||'', 'Thuộc mã đơn': r.orderCode||'', 'Tiền đơn': m.gross, 'Phí sàn': m.f1, 'Phí TT': m.f2, 'Ship/Voucher': m.f3, 'Thuế/Khác': m.f4, 'Tổng bị trừ': m.totalDeducted, 'Thực nhận': m.netReceived, 'Chi tiết khoản trừ': r.deductionNote||'', 'Trạng thái': r.payoutStatus||'Đã về ví/NH' }; });
+      }
+
+      function exportSingleBizDocXlsx(mode, doc) {
+        if (typeof window.XLSX === 'undefined') { toast('Thư viện Excel chưa tải xong.', 'error'); return; }
+        const data = mapBizRowsForExport(mode, doc.rows || []);
+        const wb = window.XLSX.utils.book_new();
+        window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(data.length ? data : [{ 'Thông báo': 'Sổ chưa có dữ liệu' }]), 'DuLieu');
+        const safeName = (doc.title || mode).replace(/[\\/:*?"<>|]/g, '_');
+        window.XLSX.writeFile(wb, `${safeName}.xlsx`);
+        toast(`Đã xuất tệp ${safeName}.xlsx!`, 'success');
       }
 
       function exportBizWorkbookXlsx() {
         if (typeof window.XLSX === 'undefined') { toast('Thư viện Excel chưa tải xong.', 'error'); return; }
-        ensureBizArrays();
+        ensureBizDocs();
         const st = computeBizStats();
         const wb = window.XLSX.utils.book_new();
         window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet([
@@ -1845,136 +1914,145 @@
           { 'Hạng mục': '5. Tổng phí sàn đã trừ', 'Số tiền': Math.round(st.totalFees) },
           { 'Hạng mục': '6. Lãi gộp ước tính', 'Số tiền': Math.round(st.estProfit) }
         ]), '0_TongHop');
-        const s1 = db.excelImports.map((r, i) => { const m = calcBizImport(r); return { 'STT': i+1, 'Ngày nhập': r.importDate||'', 'Mã đơn/HĐ': r.invoiceNo||'', 'Mã hàng': r.sku||'', 'Tên hàng': r.name||'', 'Nhà cung cấp': r.supplier||'', 'Thông tin NCC': r.supplierInfo||'', 'SL': m.qty, 'Giá nhập': m.price, 'Thuế %': m.tax, 'Giá vốn/SP': Math.round(m.unitCost), 'Thành tiền': Math.round(m.total), 'Đã trả': m.paid, 'Còn nợ': Math.round(m.remaining), 'Số HĐ VAT': r.vatInvoiceNo||'', 'Trạng thái VAT': r.vatStatus||'Chưa có HĐ', 'Ghi chú': r.note||'' }; });
-        window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(s1.length ? s1 : [{'Thông báo':'Trống'}]), '1_NhapHang');
-        const s2 = db.excelDebts.map((r, i) => { const m = calcBizDebt(r); return { 'STT': i+1, 'Ngày': r.date||'', 'Nhà cung cấp': r.supplier||'', 'Mã đơn nhập': r.importOrderCode||'', 'Trả cho hóa đơn': r.invoiceRef||'', 'Mã hàng': r.sku||'', 'Tổng tiền': m.total, 'Đã trả': m.paid, 'Còn nợ': m.remaining, 'Trạng thái': r.status||'Còn nợ', 'Ngày trả': r.lastPayDate||'', 'Ghi chú': r.note||'' }; });
-        window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(s2.length ? s2 : [{'Thông báo':'Trống'}]), '2_CongNo');
-        const s3 = db.excelSales.map((r, i) => { const m = calcBizSale(r); return { 'STT': i+1, 'Ngày bán': r.saleDate||'', 'Mã đơn': r.orderCode||'', 'Sàn': r.platform||'', 'Shop': r.shopName||'', 'Mã hàng': r.sku||'', 'Tên hàng': r.name||'', 'SL bán': m.qty, 'Giá bán': m.salePrice, 'Trả về': m.ret, 'Hàng hỏng': m.dmg, 'Thực bán': m.netQty, 'Thành tiền': Math.round(m.netRevenue), 'Trạng thái': r.orderStatus||'Hoàn thành', 'Số HĐ VAT': r.vatInvoiceNo||'', 'Trạng thái VAT': r.vatStatus||'Chưa xuất VAT', 'Ghi chú': r.note||'' }; });
-        window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(s3.length ? s3 : [{'Thông báo':'Trống'}]), '3_BanHang');
-        const s4 = db.excelPayouts.map((r, i) => { const m = calcBizPayout(r); return { 'STT': i+1, 'Ngày về': r.payoutDate||'', 'Sàn': r.platform||'', 'Shop': r.shopName||'', 'Thuộc mã đơn': r.orderCode||'', 'Tiền đơn': m.gross, 'Phí sàn': m.f1, 'Phí TT': m.f2, 'Ship/Voucher': m.f3, 'Thuế/Khác': m.f4, 'Tổng bị trừ': m.totalDeducted, 'Thực nhận': m.netReceived, 'Chi tiết khoản trừ': r.deductionNote||'', 'Trạng thái': r.payoutStatus||'Đã về ví/NH' }; });
-        window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(s4.length ? s4 : [{'Thông báo':'Trống'}]), '4_SanTraTien');
-        const fn = `GusanPolo_KinhDoanh_${new Date().toISOString().slice(0,10)}.xlsx`;
+        [['imports', '1_NhapHang'], ['debts', '2_CongNo'], ['sales', '3_BanHang'], ['payouts', '4_SanTraTien']].forEach(([m, sheetName]) => {
+          const data = mapBizRowsForExport(m, getAllBizRows(m));
+          window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(data.length ? data : [{ 'Thông báo': 'Trống' }]), sheetName);
+        });
+        const fn = `GusanPolo_TongHopKinhDoanh_${new Date().toISOString().slice(0, 10)}.xlsx`;
         window.XLSX.writeFile(wb, fn);
         toast(`Đã xuất đủ 5 sheet vào tệp ${fn}!`, 'success');
       }
 
-      function handleBizImportFile(file, mode) {
+      function parseBizImportRows(json, fnameLower, mode) {
+        const headers = Object.keys(json[0] || {}).map(h => h.toLowerCase().normalize('NFC'));
+        const isTikTok = fnameLower.includes('tiktok') || headers.some(h => h.includes('order/adjustment') || h.includes('seller sku') || h.includes('affiliate commission'));
+        const detectedPf = isTikTok ? 'TikTok Shop' : 'Shopee';
+        const pick = (obj, keys) => {
+          const entries = Object.entries(obj);
+          for (const k of keys) {
+            const found = entries.find(([ek]) => ek.toLowerCase().normalize('NFC').includes(k));
+            if (found && found[1] !== '') return found[1];
+          }
+          return '';
+        };
+        const parseNum = (v, fb = 0) => {
+          if (typeof v === 'number') return isNaN(v) ? fb : v;
+          let s = String(v || '').trim().replace(/[^\d.,\-]/g, '');
+          if (!s) return fb;
+          if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+          else if (/^-?\d{1,3}(,\d{3})+$/.test(s)) s = s.replace(/,/g, '');
+          else s = s.replace(/,/g, '');
+          const n = parseFloat(s);
+          return isNaN(n) ? fb : n;
+        };
+        const pickPf = (obj) => {
+          const raw = String(pick(obj, ['tên sàn', 'kênh bán', 'sàn tmđt']) || obj['Sàn'] || obj['Platform'] || '').trim();
+          return (raw && !/^-?[\d.,\s]+$/.test(raw)) ? raw : detectedPf;
+        };
+        const out = [];
+        json.forEach((rowObj, idx) => {
+          if (String(pick(rowObj, ['stt'])).toUpperCase().includes('TỔNG')) return;
+          if (mode === 'imports') {
+            const vatNo = String(pick(rowObj, ['số hđ vat', 'hóa đơn vat', 'số vat', 'vat no']) || '').trim();
+            const item = {
+              id: uid('imp'), importDate: normalizeExcelDate(pick(rowObj, ['ngày nhập', 'ngày', 'date'])),
+              invoiceNo: String(pick(rowObj, ['mã đơn', 'số hđ', 'hóa đơn']) || '').trim(),
+              sku: String(pick(rowObj, ['mã hàng', 'mã sp', 'sku']) || '').trim(),
+              name: String(pick(rowObj, ['tên hàng', 'sản phẩm', 'name']) || '').trim(),
+              supplier: String(pick(rowObj, ['nhà cung cấp', 'ncc', 'nhà sản xuất', 'supplier']) || '').trim(),
+              supplierInfo: String(pick(rowObj, ['thông tin ncc', 'sđt', 'stk']) || '').trim(),
+              qty: Math.max(0, parseNum(pick(rowObj, ['số lượng', 'sl', 'qty']), 1)),
+              importPrice: parseNum(pick(rowObj, ['giá nhập', 'giá gốc', 'giá vốn', 'cost']), 0),
+              taxRate: parseNum(pick(rowObj, ['thuế', 'vat (%)', 'vat(%)', 'vat %', 'thuế suất', 'tax']), 0),
+              paidAmount: parseNum(pick(rowObj, ['đã trả', 'thanh toán']), 0),
+              vatInvoiceNo: vatNo, vatStatus: vatNo ? 'Có HĐ VAT' : 'Chưa có HĐ',
+              note: String(pick(rowObj, ['ghi chú', 'note']) || '').trim(), createdAt: Date.now() + idx
+            };
+            if (item.sku || item.name || item.supplier || item.importPrice) out.push(item);
+          } else if (mode === 'debts') {
+            const total = parseNum(pick(rowObj, ['tổng tiền', 'bao tiền', 'số tiền', 'nợ']), 0);
+            const paid = parseNum(pick(rowObj, ['đã trả', 'paid']), 0);
+            const item = {
+              id: uid('debt'), date: normalizeExcelDate(pick(rowObj, ['ngày phát sinh', 'ngày', 'date'])),
+              supplier: String(pick(rowObj, ['nhà cung cấp', 'ncc']) || '').trim(),
+              importOrderCode: String(pick(rowObj, ['đơn nhập', 'mã đơn']) || '').trim(),
+              invoiceRef: String(pick(rowObj, ['trả cho hóa đơn', 'hóa đơn', 'số hđ']) || '').trim(),
+              sku: String(pick(rowObj, ['mã hàng', 'sku']) || '').trim(),
+              totalAmount: total, paidAmount: paid,
+              status: paid >= total && total > 0 ? 'Đã trả đủ' : (paid > 0 ? 'Trả 1 phần' : 'Còn nợ'),
+              lastPayDate: normalizeExcelDate(pick(rowObj, ['ngày trả'])),
+              note: String(pick(rowObj, ['ghi chú', 'note']) || '').trim(), createdAt: Date.now() + idx
+            };
+            if (item.supplier || item.importOrderCode || item.invoiceRef || item.totalAmount) out.push(item);
+          } else if (mode === 'sales') {
+            const rawDate = String(pick(rowObj, ['ngày bán', 'ngày đặt hàng', 'created time', 'ngày', 'date']) || '').split(' ')[0];
+            const qty = Math.max(0, parseNum(pick(rowObj, ['sl bán', 'số lượng', 'quantity', 'slg', 'sl', 'qty']), 1));
+            const rawSt = String(pick(rowObj, ['trạng thái đơn', 'order status', 'trạng thái']) || '').toLowerCase();
+            let st = 'Hoàn thành', ret = Math.max(0, parseNum(pick(rowObj, ['sl trả về', 'trả về']), 0));
+            if (rawSt.includes('hủy') || rawSt.includes('cancel')) st = 'Đã hủy';
+            else if (rawSt.includes('hoàn') || rawSt.includes('trả') || rawSt.includes('return')) { st = 'Hoàn / Trả hàng'; if (!ret) ret = qty; }
+            else if (rawSt.includes('hỏng') || rawSt.includes('lỗi')) st = 'Hàng hỏng';
+            else if (rawSt.includes('đang giao') || rawSt.includes('ship')) st = 'Đang giao';
+            const vatNo = String(pick(rowObj, ['số hđ vat', 'hóa đơn vat', 'số vat']) || '').trim();
+            const item = {
+              id: uid('sale'), saleDate: normalizeExcelDate(rawDate),
+              orderCode: String(pick(rowObj, ['mã đơn hàng', 'mã đơn', 'order id', 'order/adjustment id']) || '').trim(),
+              platform: pickPf(rowObj),
+              shopName: String(pick(rowObj, ['tên shop', 'shop']) || '').trim(),
+              sku: String(pick(rowObj, ['mã hàng', 'sku phân loại hàng', 'seller sku', 'sku']) || '').trim(),
+              name: String(pick(rowObj, ['tên hàng', 'tên sản phẩm', 'product name', 'name']) || '').trim(),
+              qty, salePrice: parseNum(pick(rowObj, ['giá bán', 'giá ưu đãi', 'sku unit original price', 'đơn giá', 'price']), 0),
+              returnQty: ret, damagedQty: Math.max(0, parseNum(pick(rowObj, ['sl hàng hỏng', 'hàng hỏng', 'hỏng']), 0)),
+              orderStatus: st, vatInvoiceNo: vatNo, vatStatus: vatNo ? 'Đã xuất VAT' : 'Chưa xuất VAT',
+              note: String(pick(rowObj, ['ghi chú', 'note']) || '').trim(), createdAt: Date.now() + idx
+            };
+            if (item.orderCode || item.sku || item.name || item.salePrice) out.push(item);
+          } else if (mode === 'payouts') {
+            const rawDate = String(pick(rowObj, ['ngày tiền về', 'ngày thanh toán', 'settlement time', 'ngày', 'date']) || '').split(' ')[0];
+            const f1 = Math.abs(parseNum(pick(rowObj, ['phí sàn', 'phí cố định', 'platform commission', 'commission fee']), 0));
+            const f2 = Math.abs(parseNum(pick(rowObj, ['phí thanh toán', 'transaction fee', 'payment fee']), 0));
+            const f3 = Math.abs(parseNum(pick(rowObj, ['ship', 'vận chuyển', 'voucher']), 0));
+            const f4 = Math.abs(parseNum(pick(rowObj, ['thuế', 'affiliate commission', 'khoản trừ khác', 'khác']), 0));
+            const netSheet = parseNum(pick(rowObj, ['tổng số tiền được chuyển', 'settlement amount', 'thực nhận']), 0);
+            let gross = parseNum(pick(rowObj, ['tiền đơn', 'tổng tiền đơn', 'total revenue', 'doanh thu', 'gross']), 0);
+            if (!gross && netSheet > 0) gross = netSheet + f1 + f2 + f3 + f4;
+            const item = {
+              id: uid('pay'), payoutDate: normalizeExcelDate(rawDate),
+              platform: pickPf(rowObj),
+              shopName: String(pick(rowObj, ['tên shop', 'shop']) || '').trim(),
+              orderCode: String(pick(rowObj, ['thuộc mã đơn', 'mã đơn hàng', 'mã đơn', 'order/adjustment id', 'order id']) || '').trim(),
+              grossAmount: gross, platformFee: f1, paymentFee: f2, shippingVoucherFee: f3, otherFee: f4,
+              deductionNote: String(pick(rowObj, ['chi tiết', 'khoản trừ', 'ghi chú']) || '').trim(),
+              payoutStatus: String(pick(rowObj, ['trạng thái', 'status']) || 'Đã về ví/NH').trim(), createdAt: Date.now() + idx
+            };
+            if (item.orderCode || item.grossAmount || item.platformFee) out.push(item);
+          }
+        });
+        return out;
+      }
+
+      function handleBizImportFile(file, mode, targetDoc = null) {
         if (!file || typeof window.XLSX === 'undefined') return;
-        const fnameLower = (file.name || '').toLowerCase();
         const reader = new FileReader();
         reader.onload = (ev) => {
           try {
             const wb = window.XLSX.read(new Uint8Array(ev.target.result), { type: 'array' });
             const json = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
             if (!json.length) { toast('Tệp Excel trống.', 'error'); return; }
-            const headers = Object.keys(json[0] || {}).map(h => h.toLowerCase().normalize('NFC'));
-            const isTikTok = fnameLower.includes('tiktok') || headers.some(h => h.includes('order/adjustment') || h.includes('seller sku') || h.includes('affiliate commission'));
-            const detectedPf = isTikTok ? 'TikTok Shop' : 'Shopee';
-            const pick = (obj, keys) => {
-              const entries = Object.entries(obj);
-              for (const k of keys) {
-                const found = entries.find(([ek]) => ek.toLowerCase().normalize('NFC').includes(k));
-                if (found && found[1] !== '') return found[1];
-              }
-              return '';
-            };
-            const parseNum = (v, fb = 0) => {
-              if (typeof v === 'number') return isNaN(v) ? fb : v;
-              let s = String(v || '').trim().replace(/[^\d.,\-]/g, '');
-              if (!s) return fb;
-              if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
-              else if (/^-?\d{1,3}(,\d{3})+$/.test(s)) s = s.replace(/,/g, '');
-              else s = s.replace(/,/g, '');
-              const n = parseFloat(s);
-              return isNaN(n) ? fb : n;
-            };
-            const pickPf = (obj) => {
-              const raw = String(pick(obj, ['tên sàn', 'kênh bán', 'sàn tmđt']) || obj['Sàn'] || obj['Platform'] || '').trim();
-              return (raw && !/^-?[\d.,\s]+$/.test(raw)) ? raw : detectedPf;
-            };
-            ensureBizArrays();
-            let added = 0;
-            json.forEach((rowObj, idx) => {
-              if (String(pick(rowObj, ['stt'])).toUpperCase().includes('TỔNG')) return;
-              if (mode === 'imports') {
-                const vatNo = String(pick(rowObj, ['số hđ vat', 'hóa đơn vat', 'số vat', 'vat no']) || '').trim();
-                const item = {
-                  id: uid('imp'), importDate: normalizeExcelDate(pick(rowObj, ['ngày nhập', 'ngày', 'date'])),
-                  invoiceNo: String(pick(rowObj, ['mã đơn', 'số hđ', 'hóa đơn']) || '').trim(),
-                  sku: String(pick(rowObj, ['mã hàng', 'mã sp', 'sku']) || '').trim(),
-                  name: String(pick(rowObj, ['tên hàng', 'sản phẩm', 'name']) || '').trim(),
-                  supplier: String(pick(rowObj, ['nhà cung cấp', 'ncc', 'nhà sản xuất', 'supplier']) || '').trim(),
-                  supplierInfo: String(pick(rowObj, ['thông tin ncc', 'sđt', 'stk']) || '').trim(),
-                  qty: Math.max(0, parseNum(pick(rowObj, ['số lượng', 'sl', 'qty']), 1)),
-                  importPrice: parseNum(pick(rowObj, ['giá nhập', 'giá gốc', 'giá vốn', 'cost']), 0),
-                  taxRate: parseNum(pick(rowObj, ['thuế', 'vat (%)', 'vat(%)', 'vat %', 'thuế suất', 'tax']), 0),
-                  paidAmount: parseNum(pick(rowObj, ['đã trả', 'thanh toán']), 0),
-                  vatInvoiceNo: vatNo, vatStatus: vatNo ? 'Có HĐ VAT' : 'Chưa có HĐ',
-                  note: String(pick(rowObj, ['ghi chú', 'note']) || '').trim(), createdAt: Date.now() + idx
-                };
-                if (item.sku || item.name || item.supplier || item.importPrice) { db.excelImports.unshift(item); added++; }
-              } else if (mode === 'debts') {
-                const total = parseNum(pick(rowObj, ['tổng tiền', 'bao tiền', 'số tiền', 'nợ']), 0);
-                const paid = parseNum(pick(rowObj, ['đã trả', 'paid']), 0);
-                const item = {
-                  id: uid('debt'), date: normalizeExcelDate(pick(rowObj, ['ngày phát sinh', 'ngày', 'date'])),
-                  supplier: String(pick(rowObj, ['nhà cung cấp', 'ncc']) || '').trim(),
-                  importOrderCode: String(pick(rowObj, ['đơn nhập', 'mã đơn']) || '').trim(),
-                  invoiceRef: String(pick(rowObj, ['trả cho hóa đơn', 'hóa đơn', 'số hđ']) || '').trim(),
-                  sku: String(pick(rowObj, ['mã hàng', 'sku']) || '').trim(),
-                  totalAmount: total, paidAmount: paid,
-                  status: paid >= total && total > 0 ? 'Đã trả đủ' : (paid > 0 ? 'Trả 1 phần' : 'Còn nợ'),
-                  lastPayDate: normalizeExcelDate(pick(rowObj, ['ngày trả'])),
-                  note: String(pick(rowObj, ['ghi chú', 'note']) || '').trim(), createdAt: Date.now() + idx
-                };
-                if (item.supplier || item.importOrderCode || item.invoiceRef || item.totalAmount) { db.excelDebts.unshift(item); added++; }
-              } else if (mode === 'sales') {
-                const rawDate = String(pick(rowObj, ['ngày bán', 'ngày đặt hàng', 'created time', 'ngày', 'date']) || '').split(' ')[0];
-                const qty = Math.max(0, parseNum(pick(rowObj, ['sl bán', 'số lượng', 'quantity', 'slg', 'sl', 'qty']), 1));
-                const rawSt = String(pick(rowObj, ['trạng thái đơn', 'order status', 'trạng thái']) || '').toLowerCase();
-                let st = 'Hoàn thành', ret = Math.max(0, parseNum(pick(rowObj, ['sl trả về', 'trả về']), 0));
-                if (rawSt.includes('hủy') || rawSt.includes('cancel')) st = 'Đã hủy';
-                else if (rawSt.includes('hoàn') || rawSt.includes('trả') || rawSt.includes('return')) { st = 'Hoàn / Trả hàng'; if (!ret) ret = qty; }
-                else if (rawSt.includes('hỏng') || rawSt.includes('lỗi')) st = 'Hàng hỏng';
-                else if (rawSt.includes('đang giao') || rawSt.includes('ship')) st = 'Đang giao';
-                const vatNo = String(pick(rowObj, ['số hđ vat', 'hóa đơn vat', 'số vat']) || '').trim();
-                const item = {
-                  id: uid('sale'), saleDate: normalizeExcelDate(rawDate),
-                  orderCode: String(pick(rowObj, ['mã đơn hàng', 'mã đơn', 'order id', 'order/adjustment id']) || '').trim(),
-                  platform: pickPf(rowObj),
-                  shopName: String(pick(rowObj, ['tên shop', 'shop']) || '').trim(),
-                  sku: String(pick(rowObj, ['mã hàng', 'sku phân loại hàng', 'seller sku', 'sku']) || '').trim(),
-                  name: String(pick(rowObj, ['tên hàng', 'tên sản phẩm', 'product name', 'name']) || '').trim(),
-                  qty, salePrice: parseNum(pick(rowObj, ['giá bán', 'giá ưu đãi', 'sku unit original price', 'đơn giá', 'price']), 0),
-                  returnQty: ret, damagedQty: Math.max(0, parseNum(pick(rowObj, ['sl hàng hỏng', 'hàng hỏng', 'hỏng']), 0)),
-                  orderStatus: st, vatInvoiceNo: vatNo, vatStatus: vatNo ? 'Đã xuất VAT' : 'Chưa xuất VAT',
-                  note: String(pick(rowObj, ['ghi chú', 'note']) || '').trim(), createdAt: Date.now() + idx
-                };
-                if (item.orderCode || item.sku || item.name || item.salePrice) { db.excelSales.unshift(item); added++; }
-              } else if (mode === 'payouts') {
-                const rawDate = String(pick(rowObj, ['ngày tiền về', 'ngày thanh toán', 'settlement time', 'ngày', 'date']) || '').split(' ')[0];
-                const f1 = Math.abs(parseNum(pick(rowObj, ['phí sàn', 'phí cố định', 'platform commission', 'commission fee']), 0));
-                const f2 = Math.abs(parseNum(pick(rowObj, ['phí thanh toán', 'transaction fee', 'payment fee']), 0));
-                const f3 = Math.abs(parseNum(pick(rowObj, ['ship', 'vận chuyển', 'voucher']), 0));
-                const f4 = Math.abs(parseNum(pick(rowObj, ['thuế', 'affiliate commission', 'khoản trừ khác', 'khác']), 0));
-                const netSheet = parseNum(pick(rowObj, ['tổng số tiền được chuyển', 'settlement amount', 'thực nhận']), 0);
-                let gross = parseNum(pick(rowObj, ['tiền đơn', 'tổng tiền đơn', 'total revenue', 'doanh thu', 'gross']), 0);
-                if (!gross && netSheet > 0) gross = netSheet + f1 + f2 + f3 + f4;
-                const item = {
-                  id: uid('pay'), payoutDate: normalizeExcelDate(rawDate),
-                  platform: pickPf(rowObj),
-                  shopName: String(pick(rowObj, ['tên shop', 'shop']) || '').trim(),
-                  orderCode: String(pick(rowObj, ['thuộc mã đơn', 'mã đơn hàng', 'mã đơn', 'order/adjustment id', 'order id']) || '').trim(),
-                  grossAmount: gross, platformFee: f1, paymentFee: f2, shippingVoucherFee: f3, otherFee: f4,
-                  deductionNote: String(pick(rowObj, ['chi tiết', 'khoản trừ', 'ghi chú']) || '').trim(),
-                  payoutStatus: String(pick(rowObj, ['trạng thái', 'status']) || 'Đã về ví/NH').trim(), createdAt: Date.now() + idx
-                };
-                if (item.orderCode || item.grossAmount || item.platformFee) { db.excelPayouts.unshift(item); added++; }
-              }
-            });
+            const parsedRows = parseBizImportRows(json, (file.name || '').toLowerCase(), mode);
+            ensureBizDocs();
+            if (targetDoc) {
+              targetDoc.rows = [...parsedRows, ...(targetDoc.rows || [])];
+              targetDoc.updatedAt = Date.now();
+            } else {
+              const title = (file.name || 'Sổ nhập từ Excel').replace(/\.(xlsx|xls|csv)$/i, '');
+              const newDoc = { id: uid('bdoc'), title, createdAt: Date.now(), updatedAt: Date.now(), rows: parsedRows };
+              db.bizDocs[mode].unshift(newDoc);
+              ui.activeBizDocId[mode] = newDoc.id;
+            }
             saveDB();
             renderMainView();
-            toast(`Đã nhập thành công ${added} dòng từ ${file.name}!`, 'success');
+            toast(`Đã nhập ${parsedRows.length} dòng từ ${file.name}!`, 'success');
           } catch (_) {
             toast('Không thể đọc tệp Excel này.', 'error');
           }
@@ -1982,10 +2060,10 @@
         reader.readAsArrayBuffer(file);
       }
 
-      function updateBizLiveFooter(mode) {
+      function updateBizLiveFooter(mode, doc) {
         const setEl = (id, text, cls) => { const el = document.getElementById(id); if (!el) return; el.textContent = text; if (cls !== undefined) el.className = cls; };
+        const rows = filterBizList(doc.rows || [], mode);
         if (mode === 'imports') {
-          const rows = filterBizList(db.excelImports, 'imports');
           let qty = 0, total = 0, paid = 0, rem = 0;
           rows.forEach(r => { const m = calcBizImport(r); qty += m.qty; total += m.total; paid += m.paid; rem += m.remaining; });
           setEl('bizK1', `${rows.length} dòng (${qty} SP)`); setEl('bizK2', fmtVnd(total)); setEl('bizK3', fmtVnd(paid));
@@ -1993,7 +2071,6 @@
           setEl('bizF1', qty.toLocaleString('vi-VN')); setEl('bizF2', fmtVnd(total)); setEl('bizF3', fmtVnd(paid));
           setEl('bizF4', fmtVnd(rem), `px-2 py-2.5 text-right font-bold whitespace-nowrap ${rem > 0 ? 'text-rose-400' : 'text-emerald-400'}`);
         } else if (mode === 'debts') {
-          const rows = filterBizList(db.excelDebts, 'debts');
           let total = 0, paid = 0, rem = 0;
           rows.forEach(r => { const m = calcBizDebt(r); total += m.total; paid += m.paid; rem += m.remaining; });
           setEl('bizK1', `${rows.length} phiếu`); setEl('bizK2', fmtVnd(total)); setEl('bizK3', fmtVnd(paid));
@@ -2001,13 +2078,11 @@
           setEl('bizF1', fmtVnd(total)); setEl('bizF2', fmtVnd(paid));
           setEl('bizF3', fmtVnd(rem), `px-2 py-2.5 text-right font-bold whitespace-nowrap ${rem > 0 ? 'text-rose-400' : 'text-emerald-400'}`);
         } else if (mode === 'sales') {
-          const rows = filterBizList(db.excelSales, 'sales');
           let qty = 0, ret = 0, dmg = 0, netQ = 0, rev = 0;
           rows.forEach(r => { const m = calcBizSale(r); qty += m.qty; ret += m.ret; dmg += m.dmg; netQ += m.netQty; rev += m.netRevenue; });
           setEl('bizK1', `${rows.length} đơn (${netQ} SP)`); setEl('bizK2', fmtVnd(rev)); setEl('bizK3', `${ret} SP trả`); setEl('bizK4', `${dmg} SP hỏng`);
           setEl('bizF1', qty); setEl('bizF2', ret); setEl('bizF3', dmg); setEl('bizF4', netQ); setEl('bizF5', fmtVnd(rev));
         } else if (mode === 'payouts') {
-          const rows = filterBizList(db.excelPayouts, 'payouts');
           let gross = 0, fees = 0, net = 0;
           rows.forEach(r => { const m = calcBizPayout(r); gross += m.gross; fees += m.totalDeducted; net += m.netReceived; });
           setEl('bizK1', `${rows.length} đợt về`); setEl('bizK2', fmtVnd(gross)); setEl('bizK3', fmtVnd(fees)); setEl('bizK4', fmtVnd(net));
@@ -2016,196 +2091,397 @@
       }
 
       function renderBizPage(main, mode) {
-        ensureBizArrays();
+        ensureBizDocs();
         const metaMap = {
-          overview: { viewId: 'biz_overview', title: 'Tổng hợp Kinh doanh', desc: 'Bức tranh chung nối cả 4 trang riêng: Nhập hàng, Công nợ NCC, Hàng bán ra và Sàn trả tiền về.', icon: 'bar-chart-3', color: 'emerald' },
-          imports: { viewId: 'biz_imports', title: '1. Nhập hàng', desc: 'Quản lý nhà cung cấp, thông tin NCC, giá nhập, thuế %, giá vốn, VAT và công nợ đầu vào.', icon: 'package-plus', color: 'blue' },
-          debts: { viewId: 'biz_debts', title: '2. Theo dõi Công nợ NCC', desc: 'Theo dõi từng nhà cung cấp, đơn nhập nào, trả cho hóa đơn nào, đã trả và còn nợ bao nhiêu.', icon: 'receipt', color: 'rose' },
-          sales: { viewId: 'biz_sales', title: '3. Hàng bán ra', desc: 'Theo dõi mã hàng, giá bán, mã đơn hàng, số lượng, shop, sàn, hàng trả về và hàng hỏng.', icon: 'shopping-bag', color: 'indigo' },
-          payouts: { viewId: 'biz_payouts', title: '4. Sàn trả tiền về', desc: 'Đối soát tiền sàn chuyển về theo từng mã đơn và tách rõ từng khoản sàn đã trừ.', icon: 'wallet', color: 'emerald' }
+          overview: { viewId: 'biz_overview', title: 'Tổng hợp Kinh doanh', desc: 'Tổng hợp tự động toàn bộ sổ lưu trữ từ cả 4 kho: Nhập hàng, Công nợ NCC, Hàng bán ra và Sàn trả tiền về.', icon: 'bar-chart-3', color: 'emerald', defaultDocPrefix: '' },
+          imports: { viewId: 'biz_imports', title: '1. Nhập hàng', desc: 'Kho lưu trữ các sổ Nhập hàng — bấm vào từng sổ để mở bảng nhập NCC, giá nhập, thuế %, giá vốn, VAT và công nợ.', icon: 'package-plus', color: 'blue', defaultDocPrefix: 'Sổ Nhập hàng' },
+          debts: { viewId: 'biz_debts', title: '2. Theo dõi Công nợ', desc: 'Kho lưu trữ các sổ Công nợ NCC — mở từng sổ để theo dõi đơn nhập, trả cho hóa đơn nào, đã trả và còn nợ.', icon: 'receipt', color: 'rose', defaultDocPrefix: 'Sổ Công nợ' },
+          sales: { viewId: 'biz_sales', title: '3. Hàng bán ra', desc: 'Kho lưu trữ các sổ Bán hàng — mở từng sổ để theo dõi mã đơn, shop, sàn, số lượng, hàng trả về và hàng hỏng.', icon: 'shopping-bag', color: 'indigo', defaultDocPrefix: 'Sổ Bán hàng' },
+          payouts: { viewId: 'biz_payouts', title: '4. Sàn trả tiền về', desc: 'Kho lưu trữ các sổ Đối soát tiền sàn — mở từng sổ để xem thuộc đơn nào, sàn trừ khoản gì và tiền thực nhận.', icon: 'wallet', color: 'emerald', defaultDocPrefix: 'Sổ Tiền sàn' }
         };
         const meta = metaMap[mode] || metaMap.overview;
-        const hasFilters = Boolean(ui.bizSearch || (ui.bizStatusFilter && ui.bizStatusFilter !== 'all') || (ui.bizPlatformFilter && ui.bizPlatformFilter !== 'all') || ui.bizDateFrom || ui.bizDateTo);
 
-        let contentHtml = '';
+        // 1. OVERVIEW MODE
         if (mode === 'overview') {
           const st = computeBizStats();
-          contentHtml = `
-            <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
-              <div class="glass-card rounded-2xl p-4"><div class="text-xs text-slate-400">1. Tổng nhập hàng</div><div class="text-lg font-bold mt-1 text-blue-300">${fmtVnd(st.totalImportVal)}</div><div class="text-[11px] text-slate-400 mt-1">${db.excelImports.length} phiếu · ${st.totalImportQty} SP</div></div>
-              <div class="glass-card rounded-2xl p-4"><div class="text-xs text-slate-400">2. Công nợ còn phải trả</div><div class="text-lg font-bold mt-1 ${st.activeDebt > 0 ? 'text-rose-400' : 'text-emerald-400'}">${fmtVnd(st.activeDebt)}</div><div class="text-[11px] text-slate-400 mt-1">${db.excelDebts.length} phiếu công nợ</div></div>
-              <div class="glass-card rounded-2xl p-4"><div class="text-xs text-slate-400">3. Doanh thu bán hàng</div><div class="text-lg font-bold mt-1 text-indigo-300">${fmtVnd(st.totalSaleRev)}</div><div class="text-[11px] text-slate-400 mt-1">Bán: ${st.totalSaleQty} · Trả: ${st.totalRetQty} · Hỏng: ${st.totalDmgQty}</div></div>
-              <div class="glass-card rounded-2xl p-4"><div class="text-xs text-slate-400">4. Tiền sàn thực nhận</div><div class="text-lg font-bold mt-1 text-emerald-400">${fmtVnd(st.totalNet)}</div><div class="text-[11px] text-amber-300 mt-1">Sàn trừ: ${fmtVnd(st.totalFees)}</div></div>
-              <div class="glass-card rounded-2xl p-4 col-span-2 lg:col-span-1"><div class="text-xs text-slate-400">Lãi gộp ước tính</div><div class="text-lg font-bold mt-1 ${st.estProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${fmtVnd(st.estProfit)}</div><div class="text-[11px] text-slate-400 mt-1">Thực nhận − Tổng nhập</div></div>
-            </div>
-
-            <!-- 4 Separate Launch Cards (Open in-app OR Open in New Browser Tab) -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              ${[
-                { id: 'biz_imports', t: '1. Nhập hàng', d: `${db.excelImports.length} dòng · NCC, giá nhập, thuế, VAT`, cls: 'border-blue-500/30 bg-blue-500/10 text-blue-300' },
-                { id: 'biz_debts', t: '2. Theo dõi Công nợ', d: `${db.excelDebts.length} phiếu · Hóa đơn, đã trả, còn nợ`, cls: 'border-rose-500/30 bg-rose-500/10 text-rose-300' },
-                { id: 'biz_sales', t: '3. Hàng bán ra', d: `${db.excelSales.length} đơn · Sàn, shop, trả về, hỏng`, cls: 'border-indigo-500/30 bg-indigo-500/10 text-indigo-300' },
-                { id: 'biz_payouts', t: '4. Sàn trả tiền về', d: `${db.excelPayouts.length} đợt · Phí sàn trừ, thực nhận`, cls: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' }
-              ].map(c => `
-                <div class="p-4 rounded-2xl border ${c.cls} flex flex-col justify-between gap-3">
-                  <div>
-                    <div class="font-bold text-sm">${c.t}</div>
-                    <div class="text-xs text-slate-300/80 mt-1">${c.d}</div>
-                  </div>
-                  <div class="flex items-center gap-2">
-                    <button data-goto="${c.id}" class="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-white text-xs font-medium">Mở trang</button>
-                    <button data-open-new-tab="${c.id}" title="Mở sang tab trình duyệt mới" class="py-1.5 px-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-200 text-xs flex items-center gap-1"><i data-lucide="external-link" class="w-3.5 h-3.5"></i> Tab mới</button>
-                  </div>
+          main.innerHTML = `
+            <div class="max-w-[1520px] mx-auto space-y-5 fade-in">
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h1 class="text-xl sm:text-2xl font-bold flex items-center gap-2.5">
+                    <span class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center"><i data-lucide="bar-chart-3" class="w-5 h-5"></i></span>
+                    ${meta.title}
+                  </h1>
+                  <p class="text-xs sm:text-sm text-slate-400 mt-1">${meta.desc}</p>
                 </div>
-              `).join('')}
-            </div>
-
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div class="glass-card rounded-2xl p-4 space-y-2">
-                <div class="flex items-center justify-between"><h2 class="text-sm font-bold text-white">Tổng hợp theo Nhà cung cấp</h2><button data-goto="biz_debts" class="text-xs text-blue-400 hover:underline">Mở Công nợ →</button></div>
-                <div class="overflow-x-auto"><table class="w-full text-xs text-left"><thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">NCC</th><th class="py-2 text-right">Tổng</th><th class="py-2 text-right">Đã trả</th><th class="py-2 text-right">Còn nợ</th></tr></thead><tbody class="divide-y divide-slate-800/70">
-                  ${st.suppliers.length ? st.suppliers.map(s => { const bt = s.debtTotal > 0 ? s.debtTotal : s.impTotal; const bp = s.debtTotal > 0 ? s.debtPaid : s.impPaid; const rm = bt - bp; return `<tr><td class="py-2 text-slate-100">${esc(s.name)}</td><td class="py-2 text-right">${fmtVnd(bt)}</td><td class="py-2 text-right text-emerald-300">${fmtVnd(bp)}</td><td class="py-2 text-right font-semibold ${rm > 0 ? 'text-rose-400' : 'text-emerald-400'}">${fmtVnd(rm)}</td></tr>`; }).join('') : `<tr><td colspan="4" class="py-6 text-center text-slate-500">Chưa có dữ liệu nhà cung cấp.</td></tr>`}
-                </tbody></table></div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button id="bizOpenNewTabBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="external-link" class="w-4 h-4"></i> Mở tab mới</button>
+                  <button id="bizExportAllBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Xuất 5 Sheet</button>
+                  <button id="bizSyncBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="cloud-upload" class="w-4 h-4 text-purple-400"></i> Đồng bộ</button>
+                </div>
               </div>
-              <div class="glass-card rounded-2xl p-4 space-y-2">
-                <div class="flex items-center justify-between"><h2 class="text-sm font-bold text-white">Tổng hợp theo Sàn & Shop</h2><button data-goto="biz_payouts" class="text-xs text-emerald-400 hover:underline">Mở Tiền sàn →</button></div>
-                <div class="overflow-x-auto"><table class="w-full text-xs text-left"><thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">Sàn / Shop</th><th class="py-2 text-right">Doanh thu</th><th class="py-2 text-right">Phí trừ</th><th class="py-2 text-right">Tiền về</th></tr></thead><tbody class="divide-y divide-slate-800/70">
-                  ${st.channels.length ? st.channels.map(c => `<tr><td class="py-2 text-slate-100">${esc(c.platform)} · ${esc(c.shop)}</td><td class="py-2 text-right text-blue-300">${fmtVnd(c.salesRev)}</td><td class="py-2 text-right text-amber-300">${fmtVnd(c.fees)}</td><td class="py-2 text-right font-semibold text-emerald-400">${fmtVnd(c.net)}</td></tr>`).join('') : `<tr><td colspan="4" class="py-6 text-center text-slate-500">Chưa có dữ liệu sàn/shop.</td></tr>`}
-                </tbody></table></div>
+
+              <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                <div class="glass-card rounded-2xl p-4"><div class="text-xs text-slate-400">1. Tổng nhập hàng</div><div class="text-lg font-bold mt-1 text-blue-300">${fmtVnd(st.totalImportVal)}</div><div class="text-[11px] text-slate-400 mt-1">${db.bizDocs.imports.length} sổ · ${st.counts.imports} dòng</div></div>
+                <div class="glass-card rounded-2xl p-4"><div class="text-xs text-slate-400">2. Công nợ còn phải trả</div><div class="text-lg font-bold mt-1 ${st.activeDebt > 0 ? 'text-rose-400' : 'text-emerald-400'}">${fmtVnd(st.activeDebt)}</div><div class="text-[11px] text-slate-400 mt-1">${db.bizDocs.debts.length} sổ · ${st.counts.debts} phiếu</div></div>
+                <div class="glass-card rounded-2xl p-4"><div class="text-xs text-slate-400">3. Doanh thu bán hàng</div><div class="text-lg font-bold mt-1 text-indigo-300">${fmtVnd(st.totalSaleRev)}</div><div class="text-[11px] text-slate-400 mt-1">${db.bizDocs.sales.length} sổ · Trả ${st.totalRetQty} · Hỏng ${st.totalDmgQty}</div></div>
+                <div class="glass-card rounded-2xl p-4"><div class="text-xs text-slate-400">4. Tiền sàn thực nhận</div><div class="text-lg font-bold mt-1 text-emerald-400">${fmtVnd(st.totalNet)}</div><div class="text-[11px] text-amber-300 mt-1">${db.bizDocs.payouts.length} sổ · Trừ ${fmtVnd(st.totalFees)}</div></div>
+                <div class="glass-card rounded-2xl p-4 col-span-2 lg:col-span-1"><div class="text-xs text-slate-400">Lãi gộp ước tính</div><div class="text-lg font-bold mt-1 ${st.estProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${fmtVnd(st.estProfit)}</div><div class="text-[11px] text-slate-400 mt-1">Thực nhận − Tổng nhập</div></div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                ${[
+                  { id: 'biz_imports', t: '1. Kho Nhập hàng', n: db.bizDocs.imports.length, cls: 'border-blue-500/30 bg-blue-500/10 text-blue-300' },
+                  { id: 'biz_debts', t: '2. Kho Công nợ NCC', n: db.bizDocs.debts.length, cls: 'border-rose-500/30 bg-rose-500/10 text-rose-300' },
+                  { id: 'biz_sales', t: '3. Kho Hàng bán ra', n: db.bizDocs.sales.length, cls: 'border-indigo-500/30 bg-indigo-500/10 text-indigo-300' },
+                  { id: 'biz_payouts', t: '4. Kho Sàn trả tiền', n: db.bizDocs.payouts.length, cls: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' }
+                ].map(c => `
+                  <div class="p-4 rounded-2xl border ${c.cls} flex flex-col justify-between gap-3">
+                    <div><div class="font-bold text-sm flex items-center gap-2"><i data-lucide="folder" class="w-4 h-4"></i> ${c.t}</div><div class="text-xs text-slate-300/80 mt-1">${c.n} sổ đang lưu trữ</div></div>
+                    <div class="flex items-center gap-2">
+                      <button data-goto="${c.id}" class="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-white text-xs font-medium">Mở kho</button>
+                      <button data-open-new-tab="${c.id}" class="py-1.5 px-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-200 text-xs flex items-center gap-1"><i data-lucide="external-link" class="w-3.5 h-3.5"></i> Tab mới</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div class="glass-card rounded-2xl p-4 space-y-2">
+                  <div class="flex items-center justify-between"><h2 class="text-sm font-bold text-white">Tổng hợp theo Nhà cung cấp</h2><button data-goto="biz_debts" class="text-xs text-blue-400 hover:underline">Mở Kho Công nợ →</button></div>
+                  <div class="overflow-x-auto"><table class="w-full text-xs text-left"><thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">NCC</th><th class="py-2 text-right">Tổng</th><th class="py-2 text-right">Đã trả</th><th class="py-2 text-right">Còn nợ</th></tr></thead><tbody class="divide-y divide-slate-800/70">
+                    ${st.suppliers.length ? st.suppliers.map(s => { const bt = s.debtTotal > 0 ? s.debtTotal : s.impTotal; const bp = s.debtTotal > 0 ? s.debtPaid : s.impPaid; const rm = bt - bp; return `<tr><td class="py-2 text-slate-100">${esc(s.name)}</td><td class="py-2 text-right">${fmtVnd(bt)}</td><td class="py-2 text-right text-emerald-300">${fmtVnd(bp)}</td><td class="py-2 text-right font-semibold ${rm > 0 ? 'text-rose-400' : 'text-emerald-400'}">${fmtVnd(rm)}</td></tr>`; }).join('') : `<tr><td colspan="4" class="py-6 text-center text-slate-500">Chưa có dữ liệu nhà cung cấp.</td></tr>`}
+                  </tbody></table></div>
+                </div>
+                <div class="glass-card rounded-2xl p-4 space-y-2">
+                  <div class="flex items-center justify-between"><h2 class="text-sm font-bold text-white">Tổng hợp theo Sàn & Shop</h2><button data-goto="biz_payouts" class="text-xs text-emerald-400 hover:underline">Mở Kho Tiền sàn →</button></div>
+                  <div class="overflow-x-auto"><table class="w-full text-xs text-left"><thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">Sàn / Shop</th><th class="py-2 text-right">Doanh thu</th><th class="py-2 text-right">Phí trừ</th><th class="py-2 text-right">Tiền về</th></tr></thead><tbody class="divide-y divide-slate-800/70">
+                    ${st.channels.length ? st.channels.map(c => `<tr><td class="py-2 text-slate-100">${esc(c.platform)} · ${esc(c.shop)}</td><td class="py-2 text-right text-blue-300">${fmtVnd(c.salesRev)}</td><td class="py-2 text-right text-amber-300">${fmtVnd(c.fees)}</td><td class="py-2 text-right font-semibold text-emerald-400">${fmtVnd(c.net)}</td></tr>`).join('') : `<tr><td colspan="4" class="py-6 text-center text-slate-500">Chưa có dữ liệu sàn/shop.</td></tr>`}
+                  </tbody></table></div>
+                </div>
               </div>
             </div>
           `;
-        } else {
-          const stOpts = mode === 'debts' ? BIZ_DEBT_STATUSES : (mode === 'sales' ? BIZ_SALE_STATUSES : (mode === 'payouts' ? BIZ_PAYOUT_STATUSES : []));
-          const showPf = mode === 'sales' || mode === 'payouts';
-          const kLabels = mode === 'imports' ? ['Số phiếu / SL', 'Tổng nhập (gồm thuế)', 'Đã trả NCC', 'Còn nợ NCC']
-            : (mode === 'debts' ? ['Số phiếu nợ', 'Tổng tiền nợ', 'Đã trả', 'Còn nợ']
-              : (mode === 'sales' ? ['Đơn / SL thực bán', 'Doanh thu thực', 'Hàng trả về', 'Hàng hỏng']
-                : ['Số đợt tiền về', 'Tổng tiền đơn', 'Tổng sàn đã trừ', 'Thực nhận về ví/NH']));
-          let th = '', tb = '', tf = '';
-          if (mode === 'imports') {
-            const rows = filterBizList(db.excelImports, 'imports');
-            th = `<tr class="bg-slate-900/95 border-b border-slate-800 text-slate-300 text-[11px] uppercase"><th class="px-2 py-3 w-8">#</th><th class="px-2 py-3 w-[122px]">Ngày nhập</th><th class="px-2 py-3 w-[110px]">Mã đơn/HĐ</th><th class="px-2 py-3 w-[100px]">Mã hàng</th><th class="px-2 py-3 min-w-[135px]">Tên hàng</th><th class="px-2 py-3 min-w-[125px]">Nhà cung cấp</th><th class="px-2 py-3 min-w-[135px]">Thông tin NCC</th><th class="px-2 py-3 w-[65px] text-right">SL</th><th class="px-2 py-3 w-[112px] text-right">Giá nhập</th><th class="px-2 py-3 w-[70px] text-right">Thuế%</th><th class="px-2 py-3 w-[110px] text-right">Giá vốn/SP</th><th class="px-2 py-3 w-[120px] text-right">Thành tiền</th><th class="px-2 py-3 w-[112px] text-right">Đã trả</th><th class="px-2 py-3 w-[115px] text-right">Còn nợ</th><th class="px-2 py-3 w-[105px]">Số HĐ VAT</th><th class="px-2 py-3 w-[112px]">Trạng thái VAT</th><th class="px-2 py-3 min-w-[115px]">Ghi chú</th><th class="px-2 py-3 w-[90px] text-center">Tác vụ</th></tr>`;
-            tb = rows.length ? rows.map((r, i) => {
-              const m = calcBizImport(r);
-              return `<tr data-row-id="${esc(r.id)}" class="hover:bg-slate-800/40">
-                <td class="px-2 py-1.5 text-center text-slate-500 font-mono">${i+1}</td>
-                <td class="px-1 py-1.5"><input data-field="importDate" type="date" value="${esc(r.importDate||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="invoiceNo" type="text" value="${esc(r.invoiceNo||'')}" placeholder="HD-01" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-amber-200 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="sku" type="text" value="${esc(r.sku||'')}" placeholder="SP01" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-blue-300 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="name" type="text" value="${esc(r.name||'')}" placeholder="Tên hàng..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="supplier" type="text" value="${esc(r.supplier||'')}" placeholder="Tên NCC..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="supplierInfo" type="text" value="${esc(r.supplierInfo||'')}" placeholder="SĐT / STK..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="qty" type="number" min="0" value="${r.qty??1}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-slate-100 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="importPrice" type="number" min="0" step="1000" value="${r.importPrice??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="taxRate" type="number" min="0" max="100" step="0.5" value="${r.taxRate??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-slate-200 text-xs" /></td>
-                <td class="c-unit px-2 py-1.5 text-right text-slate-300 whitespace-nowrap">${fmtVnd(m.unitCost)}</td>
-                <td class="c-total px-2 py-1.5 text-right font-semibold text-blue-300 whitespace-nowrap">${fmtVnd(m.total)}</td>
-                <td class="px-1 py-1.5"><input data-field="paidAmount" type="number" min="0" step="1000" value="${r.paidAmount??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-emerald-300 text-xs" /></td>
-                <td class="c-rem px-2 py-1.5 text-right font-semibold whitespace-nowrap ${m.remaining>0?'text-rose-400':'text-emerald-400'}">${fmtVnd(m.remaining)}</td>
-                <td class="px-1 py-1.5"><input data-field="vatInvoiceNo" type="text" value="${esc(r.vatInvoiceNo||'')}" placeholder="Số VAT" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-cyan-200 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><select data-field="vatStatus" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs ${r.vatStatus==='Có HĐ VAT'?'text-emerald-300':'text-slate-300'}">${BIZ_VAT_IMP_STATUSES.map(v=>`<option value="${esc(v)}" class="bg-slate-900" ${(r.vatStatus||'Chưa có HĐ')===v?'selected':''}>${esc(v)}</option>`).join('')}</select></td>
-                <td class="px-1 py-1.5"><input data-field="note" type="text" value="${esc(r.note||'')}" placeholder="Ghi chú..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
-                <td class="px-1 py-1.5 text-center whitespace-nowrap">
-                  <button data-push-debt="${esc(r.id)}" title="Đẩy sang tab 2. Công nợ" class="p-1.5 rounded-lg text-amber-300 hover:bg-amber-500/15"><i data-lucide="arrow-right-circle" class="w-3.5 h-3.5"></i></button>
-                  <button data-biz-dup="${esc(r.id)}" title="Nhân bản" class="p-1.5 rounded-lg text-slate-400 hover:text-blue-300"><i data-lucide="copy" class="w-3.5 h-3.5"></i></button>
-                  <button data-biz-del="${esc(r.id)}" title="Xóa" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                </td>
-              </tr>`;
-            }).join('') : `<tr><td colspan="18" class="py-10 text-center text-slate-400">Chưa có dòng nhập hàng nào. Bấm <strong>+ Thêm dòng</strong> hoặc <strong>Nhập Excel</strong>.</td></tr>`;
-            tf = `<tr class="bg-slate-900/95 border-t border-slate-700 text-xs font-semibold"><td colspan="7" class="px-3 py-2.5 text-right text-slate-400">TỔNG CỘNG:</td><td id="bizF1" class="px-2 py-2.5 text-right">0</td><td colspan="3"></td><td id="bizF2" class="px-2 py-2.5 text-right text-blue-300">0 đ</td><td id="bizF3" class="px-2 py-2.5 text-right text-emerald-300">0 đ</td><td id="bizF4" class="px-2 py-2.5 text-right text-rose-400">0 đ</td><td colspan="4"></td></tr>`;
-          } else if (mode === 'debts') {
-            const rows = filterBizList(db.excelDebts, 'debts');
-            th = `<tr class="bg-slate-900/95 border-b border-slate-800 text-slate-300 text-[11px] uppercase"><th class="px-2 py-3 w-8">#</th><th class="px-2 py-3 w-[125px]">Ngày</th><th class="px-2 py-3 min-w-[140px]">Nhà cung cấp</th><th class="px-2 py-3 w-[120px]">Nhập đơn nào</th><th class="px-2 py-3 w-[140px]">Trả cho hóa đơn</th><th class="px-2 py-3 w-[110px]">Mã hàng</th><th class="px-2 py-3 w-[125px] text-right">Tổng tiền</th><th class="px-2 py-3 w-[125px] text-right">Đã trả</th><th class="px-2 py-3 w-[125px] text-right">Còn nợ</th><th class="px-2 py-3 w-[135px]">Trạng thái</th><th class="px-2 py-3 w-[125px]">Ngày trả</th><th class="px-2 py-3 min-w-[140px]">Ghi chú</th><th class="px-2 py-3 w-[70px] text-center">Tác vụ</th></tr>`;
-            tb = rows.length ? rows.map((r, i) => {
-              const m = calcBizDebt(r);
-              return `<tr data-row-id="${esc(r.id)}" class="hover:bg-slate-800/40">
-                <td class="px-2 py-1.5 text-center text-slate-500 font-mono">${i+1}</td>
-                <td class="px-1 py-1.5"><input data-field="date" type="date" value="${esc(r.date||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="supplier" type="text" value="${esc(r.supplier||'')}" placeholder="NCC nào..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="importOrderCode" type="text" value="${esc(r.importOrderCode||'')}" placeholder="Đơn nhập..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-blue-300 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="invoiceRef" type="text" value="${esc(r.invoiceRef||'')}" placeholder="Số hóa đơn..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-amber-200 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="sku" type="text" value="${esc(r.sku||'')}" placeholder="Mã SP" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="totalAmount" type="number" min="0" step="1000" value="${r.totalAmount??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-blue-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="paidAmount" type="number" min="0" step="1000" value="${r.paidAmount??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-emerald-300 text-xs" /></td>
-                <td class="c-rem px-2 py-1.5 text-right font-semibold whitespace-nowrap ${m.remaining>0?'text-rose-400':'text-emerald-400'}">${fmtVnd(m.remaining)}</td>
-                <td class="px-1 py-1.5"><select data-field="status" class="biz-cell w-full px-2 py-1.5 rounded-lg border text-xs font-medium ${getBizBadgeCls(r.status||'Còn nợ')}">${BIZ_DEBT_STATUSES.map(s=>`<option value="${esc(s)}" class="bg-slate-900" ${(r.status||'Còn nợ')===s?'selected':''}>${esc(s)}</option>`).join('')}</select></td>
-                <td class="px-1 py-1.5"><input data-field="lastPayDate" type="date" value="${esc(r.lastPayDate||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="note" type="text" value="${esc(r.note||'')}" placeholder="Ghi chú..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
-                <td class="px-1 py-1.5 text-center whitespace-nowrap">
-                  <button data-biz-dup="${esc(r.id)}" title="Nhân bản" class="p-1.5 rounded-lg text-slate-400 hover:text-blue-300"><i data-lucide="copy" class="w-3.5 h-3.5"></i></button>
-                  <button data-biz-del="${esc(r.id)}" title="Xóa" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                </td>
-              </tr>`;
-            }).join('') : `<tr><td colspan="13" class="py-10 text-center text-slate-400">Chưa có phiếu công nợ nào. Bấm <strong>+ Thêm dòng</strong> hoặc đẩy từ trang <strong>1. Nhập hàng</strong>.</td></tr>`;
-            tf = `<tr class="bg-slate-900/95 border-t border-slate-700 text-xs font-semibold"><td colspan="6" class="px-3 py-2.5 text-right text-slate-400">TỔNG CÔNG NỢ:</td><td id="bizF1" class="px-2 py-2.5 text-right text-blue-300">0 đ</td><td id="bizF2" class="px-2 py-2.5 text-right text-emerald-300">0 đ</td><td id="bizF3" class="px-2 py-2.5 text-right text-rose-400">0 đ</td><td colspan="4"></td></tr>`;
-          } else if (mode === 'sales') {
-            const rows = filterBizList(db.excelSales, 'sales');
-            th = `<tr class="bg-slate-900/95 border-b border-slate-800 text-slate-300 text-[11px] uppercase"><th class="px-2 py-3 w-8">#</th><th class="px-2 py-3 w-[122px]">Ngày bán</th><th class="px-2 py-3 w-[128px]">Mã đơn hàng</th><th class="px-2 py-3 w-[115px]">Sàn</th><th class="px-2 py-3 min-w-[115px]">Shop</th><th class="px-2 py-3 w-[100px]">Mã hàng</th><th class="px-2 py-3 min-w-[125px]">Tên hàng</th><th class="px-2 py-3 w-[64px] text-right">SL bán</th><th class="px-2 py-3 w-[112px] text-right">Giá bán</th><th class="px-2 py-3 w-[68px] text-right">Trả về</th><th class="px-2 py-3 w-[68px] text-right">Hỏng</th><th class="px-2 py-3 w-[68px] text-right">Thực bán</th><th class="px-2 py-3 w-[120px] text-right">Thành tiền</th><th class="px-2 py-3 w-[132px]">Trạng thái</th><th class="px-2 py-3 w-[105px]">Số HĐ VAT</th><th class="px-2 py-3 w-[116px]">Trạng thái VAT</th><th class="px-2 py-3 min-w-[120px]">Ghi chú</th><th class="px-2 py-3 w-[90px] text-center">Tác vụ</th></tr>`;
-            tb = rows.length ? rows.map((r, i) => {
-              const m = calcBizSale(r);
-              return `<tr data-row-id="${esc(r.id)}" class="hover:bg-slate-800/40">
-                <td class="px-2 py-1.5 text-center text-slate-500 font-mono">${i+1}</td>
-                <td class="px-1 py-1.5"><input data-field="saleDate" type="date" value="${esc(r.saleDate||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="orderCode" type="text" value="${esc(r.orderCode||'')}" placeholder="Mã đơn..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-amber-200 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><select data-field="platform" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs">${BIZ_PLATFORMS.map(p=>`<option value="${esc(p)}" class="bg-slate-900" ${(r.platform||'Shopee')===p?'selected':''}>${esc(p)}</option>`).join('')}</select></td>
-                <td class="px-1 py-1.5"><input data-field="shopName" type="text" value="${esc(r.shopName||'')}" placeholder="Tên shop..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="sku" type="text" value="${esc(r.sku||'')}" placeholder="SP01" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-blue-300 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="name" type="text" value="${esc(r.name||'')}" placeholder="Tên SP..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="qty" type="number" min="0" value="${r.qty??1}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-slate-100 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="salePrice" type="number" min="0" step="1000" value="${r.salePrice??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-blue-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="returnQty" type="number" min="0" value="${r.returnQty??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-300 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="damagedQty" type="number" min="0" value="${r.damagedQty??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-rose-300 text-xs" /></td>
-                <td class="c-netq px-2 py-1.5 text-right font-semibold">${m.netQty}</td>
-                <td class="c-rev px-2 py-1.5 text-right font-semibold text-emerald-400 whitespace-nowrap">${fmtVnd(m.netRevenue)}</td>
-                <td class="px-1 py-1.5"><select data-field="orderStatus" class="biz-cell w-full px-2 py-1.5 rounded-lg border text-xs font-medium ${getBizBadgeCls(r.orderStatus||'Hoàn thành')}">${BIZ_SALE_STATUSES.map(s=>`<option value="${esc(s)}" class="bg-slate-900" ${(r.orderStatus||'Hoàn thành')===s?'selected':''}>${esc(s)}</option>`).join('')}</select></td>
-                <td class="px-1 py-1.5"><input data-field="vatInvoiceNo" type="text" value="${esc(r.vatInvoiceNo||'')}" placeholder="Số VAT" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-cyan-200 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><select data-field="vatStatus" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs ${r.vatStatus==='Đã xuất VAT'?'text-emerald-300':'text-slate-300'}">${BIZ_VAT_SALE_STATUSES.map(v=>`<option value="${esc(v)}" class="bg-slate-900" ${(r.vatStatus||'Chưa xuất VAT')===v?'selected':''}>${esc(v)}</option>`).join('')}</select></td>
-                <td class="px-1 py-1.5"><input data-field="note" type="text" value="${esc(r.note||'')}" placeholder="Trả/hỏng..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
-                <td class="px-1 py-1.5 text-center whitespace-nowrap">
-                  <button data-push-payout="${esc(r.id)}" title="Đẩy sang tab 4. Sàn trả tiền" class="p-1.5 rounded-lg text-emerald-300 hover:bg-emerald-500/15"><i data-lucide="arrow-right-circle" class="w-3.5 h-3.5"></i></button>
-                  <button data-biz-dup="${esc(r.id)}" title="Nhân bản" class="p-1.5 rounded-lg text-slate-400 hover:text-blue-300"><i data-lucide="copy" class="w-3.5 h-3.5"></i></button>
-                  <button data-biz-del="${esc(r.id)}" title="Xóa" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                </td>
-              </tr>`;
-            }).join('') : `<tr><td colspan="18" class="py-10 text-center text-slate-400">Chưa có đơn hàng bán ra nào. Bấm <strong>+ Thêm dòng</strong> hoặc <strong>Nhập Excel</strong> (hỗ trợ file Shopee/TikTok).</td></tr>`;
-            tf = `<tr class="bg-slate-900/95 border-t border-slate-700 text-xs font-semibold"><td colspan="7" class="px-3 py-2.5 text-right text-slate-400">TỔNG CỘNG:</td><td id="bizF1" class="px-2 py-2.5 text-right">0</td><td></td><td id="bizF2" class="px-2 py-2.5 text-right text-amber-300">0</td><td id="bizF3" class="px-2 py-2.5 text-right text-rose-300">0</td><td id="bizF4" class="px-2 py-2.5 text-right">0</td><td id="bizF5" class="px-2 py-2.5 text-right text-emerald-400">0 đ</td><td colspan="5"></td></tr>`;
-          } else if (mode === 'payouts') {
-            const rows = filterBizList(db.excelPayouts, 'payouts');
-            th = `<tr class="bg-slate-900/95 border-b border-slate-800 text-slate-300 text-[11px] uppercase"><th class="px-2 py-3 w-8">#</th><th class="px-2 py-3 w-[122px]">Ngày tiền về</th><th class="px-2 py-3 w-[115px]">Sàn</th><th class="px-2 py-3 min-w-[115px]">Shop</th><th class="px-2 py-3 w-[128px]">Thuộc mã đơn</th><th class="px-2 py-3 w-[118px] text-right">Tiền đơn</th><th class="px-2 py-3 w-[108px] text-right">Phí sàn</th><th class="px-2 py-3 w-[108px] text-right">Phí TT</th><th class="px-2 py-3 w-[108px] text-right">Ship/Voucher</th><th class="px-2 py-3 w-[108px] text-right">Thuế/Khác</th><th class="px-2 py-3 w-[118px] text-right">Tổng bị trừ</th><th class="px-2 py-3 w-[122px] text-right">Thực nhận</th><th class="px-2 py-3 min-w-[150px]">Chi tiết khoản trừ</th><th class="px-2 py-3 w-[128px]">Trạng thái</th><th class="px-2 py-3 w-[70px] text-center">Tác vụ</th></tr>`;
-            tb = rows.length ? rows.map((r, i) => {
-              const m = calcBizPayout(r);
-              return `<tr data-row-id="${esc(r.id)}" class="hover:bg-slate-800/40">
-                <td class="px-2 py-1.5 text-center text-slate-500 font-mono">${i+1}</td>
-                <td class="px-1 py-1.5"><input data-field="payoutDate" type="date" value="${esc(r.payoutDate||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><select data-field="platform" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs">${BIZ_PLATFORMS.map(p=>`<option value="${esc(p)}" class="bg-slate-900" ${(r.platform||'Shopee')===p?'selected':''}>${esc(p)}</option>`).join('')}</select></td>
-                <td class="px-1 py-1.5"><input data-field="shopName" type="text" value="${esc(r.shopName||'')}" placeholder="Tên shop..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="orderCode" type="text" value="${esc(r.orderCode||'')}" placeholder="Mã đơn..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-amber-200 font-mono text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="grossAmount" type="number" min="0" step="1000" value="${r.grossAmount??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-blue-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="platformFee" type="number" min="0" step="500" value="${r.platformFee??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="paymentFee" type="number" min="0" step="500" value="${r.paymentFee??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="shippingVoucherFee" type="number" min="0" step="500" value="${r.shippingVoucherFee??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-200 text-xs" /></td>
-                <td class="px-1 py-1.5"><input data-field="otherFee" type="number" min="0" step="500" value="${r.otherFee??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-rose-200 text-xs" /></td>
-                <td class="c-fees px-2 py-1.5 text-right font-semibold text-amber-300 whitespace-nowrap">${fmtVnd(m.totalDeducted)}</td>
-                <td class="c-net px-2 py-1.5 text-right font-semibold text-emerald-400 whitespace-nowrap">${fmtVnd(m.netReceived)}</td>
-                <td class="px-1 py-1.5"><input data-field="deductionNote" type="text" value="${esc(r.deductionNote||'')}" placeholder="Các khoản sàn trừ..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
-                <td class="px-1 py-1.5"><select data-field="payoutStatus" class="biz-cell w-full px-2 py-1.5 rounded-lg border text-xs font-medium ${getBizBadgeCls(r.payoutStatus||'Đã về ví/NH')}">${BIZ_PAYOUT_STATUSES.map(s=>`<option value="${esc(s)}" class="bg-slate-900" ${(r.payoutStatus||'Đã về ví/NH')===s?'selected':''}>${esc(s)}</option>`).join('')}</select></td>
-                <td class="px-1 py-1.5 text-center whitespace-nowrap">
-                  <button data-biz-dup="${esc(r.id)}" title="Nhân bản" class="p-1.5 rounded-lg text-slate-400 hover:text-blue-300"><i data-lucide="copy" class="w-3.5 h-3.5"></i></button>
-                  <button data-biz-del="${esc(r.id)}" title="Xóa" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                </td>
-              </tr>`;
-            }).join('') : `<tr><td colspan="15" class="py-10 text-center text-slate-400">Chưa có dòng tiền sàn trả về nào. Bấm <strong>+ Thêm dòng</strong> hoặc <strong>Nhập Excel</strong>.</td></tr>`;
-            tf = `<tr class="bg-slate-900/95 border-t border-slate-700 text-xs font-semibold"><td colspan="5" class="px-3 py-2.5 text-right text-slate-400">TỔNG TIỀN SÀN:</td><td id="bizF1" class="px-2 py-2.5 text-right text-blue-300">0 đ</td><td colspan="4"></td><td id="bizF2" class="px-2 py-2.5 text-right text-amber-300">0 đ</td><td id="bizF3" class="px-2 py-2.5 text-right text-emerald-400">0 đ</td><td colspan="3"></td></tr>`;
-          }
+          lucide.createIcons();
+          document.getElementById('bizOpenNewTabBtn').onclick = () => openSectionInNewTab('biz_overview');
+          document.getElementById('bizExportAllBtn').onclick = () => exportBizWorkbookXlsx();
+          document.getElementById('bizSyncBtn').onclick = () => syncWithSupabase();
+          main.querySelectorAll('[data-open-new-tab]').forEach(b => { b.onclick = () => openSectionInNewTab(b.getAttribute('data-open-new-tab')); });
+          return;
+        }
 
-          contentHtml = `
+        // 2. CHECK IF A SPECIFIC BOOK IS OPENED OR WE ARE IN STORAGE LIST VIEW
+        const docs = db.bizDocs[mode];
+        const activeDocId = ui.activeBizDocId[mode];
+        const activeDoc = activeDocId ? docs.find(d => d.id === activeDocId) : null;
+
+        // 2A. STORAGE VIEW (DẠNG LƯU TRỮ — CHƯA MỞ SỔ CỤ THỂ)
+        if (!activeDoc) {
+          const fq = (ui.bizFolderSearch || '').trim().toLowerCase();
+          const visibleDocs = docs.filter(d => !fq || (d.title || '').toLowerCase().includes(fq));
+          main.innerHTML = `
+            <div class="max-w-6xl mx-auto space-y-5 fade-in">
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h1 class="text-xl sm:text-2xl font-bold flex items-center gap-2.5">
+                    <span class="w-9 h-9 rounded-xl bg-${meta.color}-500/15 border border-${meta.color}-500/30 text-${meta.color}-400 flex items-center justify-center shrink-0">
+                      <i data-lucide="${meta.icon}" class="w-5 h-5"></i>
+                    </span>
+                    ${meta.title} <span class="text-xs font-normal px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">Kho lưu trữ (${docs.length} sổ)</span>
+                  </h1>
+                  <p class="text-xs sm:text-sm text-slate-400 mt-1">${meta.desc}</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button id="bizCreateDocBtn" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 shadow-lg">
+                    <i data-lucide="file-plus-2" class="w-4 h-4"></i> Tạo sổ mới
+                  </button>
+                  <button id="bizImportNewDocBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5">
+                    <i data-lucide="upload" class="w-4 h-4 text-blue-400"></i> Nhập file Excel
+                  </button>
+                  <button id="bizOpenNewTabBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 text-xs sm:text-sm font-medium flex items-center gap-1.5">
+                    <i data-lucide="external-link" class="w-4 h-4"></i> Mở tab mới
+                  </button>
+                  <button id="bizSyncBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5">
+                    <i data-lucide="cloud-upload" class="w-4 h-4 text-purple-400"></i> Đồng bộ
+                  </button>
+                </div>
+              </div>
+
+              <div class="glass-card rounded-2xl p-3 flex items-center gap-2">
+                <div class="relative flex-1">
+                  <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+                  <input id="bizFolderSearchInp" type="text" value="${esc(ui.bizFolderSearch || '')}" placeholder="Tìm tên sổ đã lưu trong kho ${meta.title}..." class="w-full pl-9 pr-3 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800 text-sm text-slate-100" />
+                </div>
+              </div>
+
+              ${visibleDocs.length ? `
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  ${visibleDocs.map(d => {
+                    const sum = calcDocSummary(mode, d);
+                    const dtStr = new Date(d.updatedAt || d.createdAt || Date.now()).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                    return `
+                      <div class="glass-card rounded-2xl p-4 border border-slate-800 hover:border-${meta.color}-500/50 transition-all flex flex-col justify-between gap-3 group">
+                        <div class="cursor-pointer" data-open-doc="${esc(d.id)}">
+                          <div class="flex items-start justify-between gap-2">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                              <span class="w-10 h-10 rounded-xl bg-${meta.color}-500/15 text-${meta.color}-400 flex items-center justify-center shrink-0"><i data-lucide="file-spreadsheet" class="w-5 h-5"></i></span>
+                              <div class="min-w-0">
+                                <h3 class="font-bold text-sm text-white truncate group-hover:text-${meta.color}-300 transition-colors">${esc(d.title || 'Sổ không tên')}</h3>
+                                <p class="text-[11px] text-slate-400 mt-0.5">${sum.count} dòng · ${dtStr}</p>
+                              </div>
+                            </div>
+                          </div>
+                          <div class="grid grid-cols-2 gap-2 mt-3 pt-3 border-t border-slate-800/80 text-xs">
+                            <div><div class="text-[10px] text-slate-400">${sum.mainLabel}</div><div class="font-semibold text-slate-100 mt-0.5">${sum.mainVal}</div></div>
+                            <div><div class="text-[10px] text-slate-400">${sum.subLabel}</div><div class="font-semibold mt-0.5 ${sum.subWarn ? 'text-rose-400' : 'text-emerald-400'}">${sum.subVal}</div></div>
+                          </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 pt-2 border-t border-slate-800/60">
+                          <button data-open-doc="${esc(d.id)}" class="flex-1 py-1.5 px-2.5 rounded-xl bg-${meta.color}-600/20 hover:bg-${meta.color}-600/35 border border-${meta.color}-500/30 text-${meta.color}-200 text-xs font-medium flex items-center justify-center gap-1"><i data-lucide="folder-open" class="w-3.5 h-3.5"></i> Mở sổ</button>
+                          <button data-open-doc-tab="${esc(d.id)}" title="Mở sổ này sang tab trình duyệt mới" class="p-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-cyan-300"><i data-lucide="external-link" class="w-3.5 h-3.5"></i></button>
+                          <button data-exp-doc="${esc(d.id)}" title="Tải file .xlsx" class="p-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-emerald-300"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+                          <button data-ren-doc="${esc(d.id)}" title="Đổi tên sổ" class="p-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-300"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                          <button data-del-doc="${esc(d.id)}" title="Xóa sổ" class="p-1.5 rounded-xl bg-slate-900/90 hover:bg-rose-500/20 border border-slate-700 text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              ` : `
+                <div class="glass-card rounded-2xl p-12 text-center space-y-3 border border-dashed border-slate-700">
+                  <div class="w-14 h-14 rounded-2xl bg-${meta.color}-500/10 text-${meta.color}-400 mx-auto flex items-center justify-center"><i data-lucide="folder-open" class="w-7 h-7"></i></div>
+                  <h3 class="text-base font-bold text-white">Kho ${meta.title} đang trống</h3>
+                  <p class="text-xs text-slate-400 max-w-md mx-auto">Bấm <strong>Tạo sổ mới</strong> để tạo sổ lưu trữ (ví dụ: "${meta.defaultDocPrefix} Tháng 12") hoặc bấm <strong>Nhập file Excel</strong> để tải file có sẵn vào kho.</p>
+                </div>
+              `}
+            </div>
+          `;
+          lucide.createIcons();
+
+          const createBtn = document.getElementById('bizCreateDocBtn');
+          if (createBtn) createBtn.onclick = () => {
+            const defaultName = `${meta.defaultDocPrefix} ${new Date().toLocaleDateString('vi-VN')}`;
+            openModal(`
+              <div class="p-5 space-y-3 text-xs">
+                <div class="flex justify-between items-center"><h3 class="font-semibold text-sm text-white">Tạo sổ lưu trữ mới — ${meta.title}</h3><button id="mC" class="text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+                <input id="newBizDocName" type="text" value="${esc(defaultName)}" placeholder="Nhập tên sổ..." class="w-full px-3 py-2 bg-space-850 border border-slate-700 rounded-xl text-white outline-none" />
+                <div class="flex justify-end gap-2"><button id="mCancel" class="px-3 py-1.5 text-slate-400">Hủy</button><button id="mCreateBizDoc" class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-medium">Tạo & Mở sổ</button></div>
+              </div>
+            `);
+            lucide.createIcons();
+            const inp = document.getElementById('newBizDocName'); if (inp) { inp.focus(); inp.select(); }
+            document.getElementById('mC').onclick = closeModal;
+            document.getElementById('mCancel').onclick = closeModal;
+            document.getElementById('mCreateBizDoc').onclick = () => {
+              const t = (document.getElementById('newBizDocName').value || '').trim() || defaultName;
+              const nd = { id: uid('bdoc'), title: t, createdAt: Date.now(), updatedAt: Date.now(), rows: [] };
+              db.bizDocs[mode].unshift(nd);
+              ui.activeBizDocId[mode] = nd.id;
+              saveDB(); closeModal(); renderBizPage(main, mode);
+              toast(`Đã tạo sổ "${t}"!`, 'success');
+            };
+          };
+
+          const impNewBtn = document.getElementById('bizImportNewDocBtn');
+          if (impNewBtn) impNewBtn.onclick = () => {
+            const inp = document.getElementById('excelSheetImportInput');
+            if (inp) { inp.value = ''; inp.onchange = (e) => handleBizImportFile(e.target.files[0], mode, null); inp.click(); }
+          };
+          document.getElementById('bizOpenNewTabBtn').onclick = () => openSectionInNewTab(meta.viewId);
+          document.getElementById('bizSyncBtn').onclick = () => syncWithSupabase();
+
+          const fInp = document.getElementById('bizFolderSearchInp');
+          if (fInp) fInp.oninput = (e) => { ui.bizFolderSearch = e.target.value; const p = e.target.selectionStart; renderBizPage(main, mode); const nx = document.getElementById('bizFolderSearchInp'); if (nx) { nx.focus(); try { nx.setSelectionRange(p, p); } catch(_){} } };
+
+          main.querySelectorAll('[data-open-doc]').forEach(el => {
+            el.onclick = () => { ui.activeBizDocId[mode] = el.getAttribute('data-open-doc'); ui.bizSearch = ''; ui.bizStatusFilter = 'all'; ui.bizPlatformFilter = 'all'; renderBizPage(main, mode); };
+          });
+          main.querySelectorAll('[data-open-doc-tab]').forEach(el => {
+            el.onclick = () => openSectionInNewTab(meta.viewId, el.getAttribute('data-open-doc-tab'));
+          });
+          main.querySelectorAll('[data-exp-doc]').forEach(el => {
+            el.onclick = () => { const d = docs.find(x => x.id === el.getAttribute('data-exp-doc')); if (d) exportSingleBizDocXlsx(mode, d); };
+          });
+          main.querySelectorAll('[data-ren-doc]').forEach(el => {
+            el.onclick = () => {
+              const d = docs.find(x => x.id === el.getAttribute('data-ren-doc'));
+              if (!d) return;
+              openModal(`
+                <div class="p-5 space-y-3 text-xs">
+                  <div class="flex justify-between items-center"><h3 class="font-semibold text-sm text-white">Đổi tên sổ</h3><button id="mC" class="text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+                  <input id="renBizDocName" type="text" value="${esc(d.title)}" class="w-full px-3 py-2 bg-space-850 border border-slate-700 rounded-xl text-white outline-none" />
+                  <div class="flex justify-end gap-2"><button id="mCancel" class="px-3 py-1.5 text-slate-400">Hủy</button><button id="mSaveRenDoc" class="px-4 py-1.5 bg-blue-600 text-white rounded-xl font-medium">Lưu tên</button></div>
+                </div>
+              `);
+              lucide.createIcons();
+              document.getElementById('mC').onclick = closeModal;
+              document.getElementById('mCancel').onclick = closeModal;
+              document.getElementById('mSaveRenDoc').onclick = () => {
+                const nt = (document.getElementById('renBizDocName').value || '').trim();
+                if (nt) { d.title = nt; d.updatedAt = Date.now(); saveDB(); closeModal(); renderBizPage(main, mode); toast('Đã đổi tên sổ.', 'success'); }
+              };
+            };
+          });
+          main.querySelectorAll('[data-del-doc]').forEach(el => {
+            el.onclick = () => {
+              const id = el.getAttribute('data-del-doc');
+              db.bizDocs[mode] = docs.filter(x => x.id !== id);
+              saveDB(); deleteExcelRowRemote(id); renderBizPage(main, mode); toast('Đã xóa sổ khỏi kho.', 'info');
+            };
+          });
+          return;
+        }
+
+        // 2B. OPENED BOOK WORKSPACE VIEW (MỞ SỔ RA LÀM VIỆC THEO ĐÚNG YÊU CẦU)
+        const hasFilters = Boolean(ui.bizSearch || (ui.bizStatusFilter && ui.bizStatusFilter !== 'all') || (ui.bizPlatformFilter && ui.bizPlatformFilter !== 'all') || ui.bizDateFrom || ui.bizDateTo);
+        const stOpts = mode === 'debts' ? BIZ_DEBT_STATUSES : (mode === 'sales' ? BIZ_SALE_STATUSES : (mode === 'payouts' ? BIZ_PAYOUT_STATUSES : []));
+        const showPf = mode === 'sales' || mode === 'payouts';
+        const kLabels = mode === 'imports' ? ['Số dòng / SL nhập', 'Tổng nhập (gồm thuế)', 'Đã trả NCC', 'Còn nợ NCC']
+          : (mode === 'debts' ? ['Số phiếu công nợ', 'Tổng tiền nợ', 'Đã trả', 'Còn nợ']
+            : (mode === 'sales' ? ['Đơn / SL thực bán', 'Doanh thu thực', 'Hàng trả về', 'Hàng hỏng']
+              : ['Số đợt tiền về', 'Tổng tiền đơn', 'Tổng sàn đã trừ', 'Thực nhận về ví/NH']));
+
+        const rows = filterBizList(activeDoc.rows || [], mode);
+        let th = '', tb = '', tf = '';
+        if (mode === 'imports') {
+          th = `<tr class="bg-slate-900/95 border-b border-slate-800 text-slate-300 text-[11px] uppercase"><th class="px-2 py-3 w-8">#</th><th class="px-2 py-3 w-[122px]">Ngày nhập</th><th class="px-2 py-3 w-[110px]">Mã đơn/HĐ</th><th class="px-2 py-3 w-[100px]">Mã hàng</th><th class="px-2 py-3 min-w-[135px]">Tên hàng</th><th class="px-2 py-3 min-w-[125px]">Nhà cung cấp</th><th class="px-2 py-3 min-w-[135px]">Thông tin NCC</th><th class="px-2 py-3 w-[65px] text-right">SL</th><th class="px-2 py-3 w-[112px] text-right">Giá nhập</th><th class="px-2 py-3 w-[70px] text-right">Thuế%</th><th class="px-2 py-3 w-[110px] text-right">Giá vốn/SP</th><th class="px-2 py-3 w-[120px] text-right">Thành tiền</th><th class="px-2 py-3 w-[112px] text-right">Đã trả</th><th class="px-2 py-3 w-[115px] text-right">Còn nợ</th><th class="px-2 py-3 w-[105px]">Số HĐ VAT</th><th class="px-2 py-3 w-[112px]">Trạng thái VAT</th><th class="px-2 py-3 min-w-[115px]">Ghi chú</th><th class="px-2 py-3 w-[90px] text-center">Tác vụ</th></tr>`;
+          tb = rows.length ? rows.map((r, i) => {
+            const m = calcBizImport(r);
+            return `<tr data-row-id="${esc(r.id)}" class="hover:bg-slate-800/40">
+              <td class="px-2 py-1.5 text-center text-slate-500 font-mono">${i+1}</td>
+              <td class="px-1 py-1.5"><input data-field="importDate" type="date" value="${esc(r.importDate||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="invoiceNo" type="text" value="${esc(r.invoiceNo||'')}" placeholder="HD-01" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-amber-200 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="sku" type="text" value="${esc(r.sku||'')}" placeholder="SP01" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-blue-300 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="name" type="text" value="${esc(r.name||'')}" placeholder="Tên hàng..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="supplier" type="text" value="${esc(r.supplier||'')}" placeholder="Tên NCC..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="supplierInfo" type="text" value="${esc(r.supplierInfo||'')}" placeholder="SĐT / STK..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="qty" type="number" min="0" value="${r.qty??1}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-slate-100 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="importPrice" type="number" min="0" step="1000" value="${r.importPrice??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="taxRate" type="number" min="0" max="100" step="0.5" value="${r.taxRate??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-slate-200 text-xs" /></td>
+              <td class="c-unit px-2 py-1.5 text-right text-slate-300 whitespace-nowrap">${fmtVnd(m.unitCost)}</td>
+              <td class="c-total px-2 py-1.5 text-right font-semibold text-blue-300 whitespace-nowrap">${fmtVnd(m.total)}</td>
+              <td class="px-1 py-1.5"><input data-field="paidAmount" type="number" min="0" step="1000" value="${r.paidAmount??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-emerald-300 text-xs" /></td>
+              <td class="c-rem px-2 py-1.5 text-right font-semibold whitespace-nowrap ${m.remaining>0?'text-rose-400':'text-emerald-400'}">${fmtVnd(m.remaining)}</td>
+              <td class="px-1 py-1.5"><input data-field="vatInvoiceNo" type="text" value="${esc(r.vatInvoiceNo||'')}" placeholder="Số VAT" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-cyan-200 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><select data-field="vatStatus" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs ${r.vatStatus==='Có HĐ VAT'?'text-emerald-300':'text-slate-300'}">${BIZ_VAT_IMP_STATUSES.map(v=>`<option value="${esc(v)}" class="bg-slate-900" ${(r.vatStatus||'Chưa có HĐ')===v?'selected':''}>${esc(v)}</option>`).join('')}</select></td>
+              <td class="px-1 py-1.5"><input data-field="note" type="text" value="${esc(r.note||'')}" placeholder="Ghi chú..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
+              <td class="px-1 py-1.5 text-center whitespace-nowrap">
+                <button data-push-debt="${esc(r.id)}" title="Đẩy sang Kho Công nợ" class="p-1.5 rounded-lg text-amber-300 hover:bg-amber-500/15"><i data-lucide="arrow-right-circle" class="w-3.5 h-3.5"></i></button>
+                <button data-biz-dup="${esc(r.id)}" title="Nhân bản" class="p-1.5 rounded-lg text-slate-400 hover:text-blue-300"><i data-lucide="copy" class="w-3.5 h-3.5"></i></button>
+                <button data-biz-del="${esc(r.id)}" title="Xóa" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+              </td>
+            </tr>`;
+          }).join('') : `<tr><td colspan="18" class="py-10 text-center text-slate-400">Sổ chưa có dòng nào. Bấm <strong>+ Thêm dòng</strong> hoặc <strong>Nhập Excel</strong>.</td></tr>`;
+          tf = `<tr class="bg-slate-900/95 border-t border-slate-700 text-xs font-semibold"><td colspan="7" class="px-3 py-2.5 text-right text-slate-400">TỔNG CỘNG:</td><td id="bizF1" class="px-2 py-2.5 text-right">0</td><td colspan="3"></td><td id="bizF2" class="px-2 py-2.5 text-right text-blue-300">0 đ</td><td id="bizF3" class="px-2 py-2.5 text-right text-emerald-300">0 đ</td><td id="bizF4" class="px-2 py-2.5 text-right text-rose-400">0 đ</td><td colspan="4"></td></tr>`;
+        } else if (mode === 'debts') {
+          th = `<tr class="bg-slate-900/95 border-b border-slate-800 text-slate-300 text-[11px] uppercase"><th class="px-2 py-3 w-8">#</th><th class="px-2 py-3 w-[125px]">Ngày</th><th class="px-2 py-3 min-w-[140px]">Nhà cung cấp</th><th class="px-2 py-3 w-[120px]">Nhập đơn nào</th><th class="px-2 py-3 w-[140px]">Trả cho hóa đơn</th><th class="px-2 py-3 w-[110px]">Mã hàng</th><th class="px-2 py-3 w-[125px] text-right">Tổng tiền</th><th class="px-2 py-3 w-[125px] text-right">Đã trả</th><th class="px-2 py-3 w-[125px] text-right">Còn nợ</th><th class="px-2 py-3 w-[135px]">Trạng thái</th><th class="px-2 py-3 w-[125px]">Ngày trả</th><th class="px-2 py-3 min-w-[140px]">Ghi chú</th><th class="px-2 py-3 w-[70px] text-center">Tác vụ</th></tr>`;
+          tb = rows.length ? rows.map((r, i) => {
+            const m = calcBizDebt(r);
+            return `<tr data-row-id="${esc(r.id)}" class="hover:bg-slate-800/40">
+              <td class="px-2 py-1.5 text-center text-slate-500 font-mono">${i+1}</td>
+              <td class="px-1 py-1.5"><input data-field="date" type="date" value="${esc(r.date||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="supplier" type="text" value="${esc(r.supplier||'')}" placeholder="NCC nào..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="importOrderCode" type="text" value="${esc(r.importOrderCode||'')}" placeholder="Đơn nhập..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-blue-300 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="invoiceRef" type="text" value="${esc(r.invoiceRef||'')}" placeholder="Số hóa đơn..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-amber-200 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="sku" type="text" value="${esc(r.sku||'')}" placeholder="Mã SP" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="totalAmount" type="number" min="0" step="1000" value="${r.totalAmount??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-blue-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="paidAmount" type="number" min="0" step="1000" value="${r.paidAmount??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-emerald-300 text-xs" /></td>
+              <td class="c-rem px-2 py-1.5 text-right font-semibold whitespace-nowrap ${m.remaining>0?'text-rose-400':'text-emerald-400'}">${fmtVnd(m.remaining)}</td>
+              <td class="px-1 py-1.5"><select data-field="status" class="biz-cell w-full px-2 py-1.5 rounded-lg border text-xs font-medium ${getBizBadgeCls(r.status||'Còn nợ')}">${BIZ_DEBT_STATUSES.map(s=>`<option value="${esc(s)}" class="bg-slate-900" ${(r.status||'Còn nợ')===s?'selected':''}>${esc(s)}</option>`).join('')}</select></td>
+              <td class="px-1 py-1.5"><input data-field="lastPayDate" type="date" value="${esc(r.lastPayDate||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="note" type="text" value="${esc(r.note||'')}" placeholder="Ghi chú..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
+              <td class="px-1 py-1.5 text-center whitespace-nowrap">
+                <button data-biz-dup="${esc(r.id)}" title="Nhân bản" class="p-1.5 rounded-lg text-slate-400 hover:text-blue-300"><i data-lucide="copy" class="w-3.5 h-3.5"></i></button>
+                <button data-biz-del="${esc(r.id)}" title="Xóa" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+              </td>
+            </tr>`;
+          }).join('') : `<tr><td colspan="13" class="py-10 text-center text-slate-400">Sổ chưa có phiếu công nợ nào. Bấm <strong>+ Thêm dòng</strong> hoặc <strong>Nhập Excel</strong>.</td></tr>`;
+          tf = `<tr class="bg-slate-900/95 border-t border-slate-700 text-xs font-semibold"><td colspan="6" class="px-3 py-2.5 text-right text-slate-400">TỔNG CÔNG NỢ:</td><td id="bizF1" class="px-2 py-2.5 text-right text-blue-300">0 đ</td><td id="bizF2" class="px-2 py-2.5 text-right text-emerald-300">0 đ</td><td id="bizF3" class="px-2 py-2.5 text-right text-rose-400">0 đ</td><td colspan="4"></td></tr>`;
+        } else if (mode === 'sales') {
+          th = `<tr class="bg-slate-900/95 border-b border-slate-800 text-slate-300 text-[11px] uppercase"><th class="px-2 py-3 w-8">#</th><th class="px-2 py-3 w-[122px]">Ngày bán</th><th class="px-2 py-3 w-[128px]">Mã đơn hàng</th><th class="px-2 py-3 w-[115px]">Sàn</th><th class="px-2 py-3 min-w-[115px]">Shop</th><th class="px-2 py-3 w-[100px]">Mã hàng</th><th class="px-2 py-3 min-w-[125px]">Tên hàng</th><th class="px-2 py-3 w-[64px] text-right">SL bán</th><th class="px-2 py-3 w-[112px] text-right">Giá bán</th><th class="px-2 py-3 w-[68px] text-right">Trả về</th><th class="px-2 py-3 w-[68px] text-right">Hỏng</th><th class="px-2 py-3 w-[68px] text-right">Thực bán</th><th class="px-2 py-3 w-[120px] text-right">Thành tiền</th><th class="px-2 py-3 w-[132px]">Trạng thái</th><th class="px-2 py-3 w-[105px]">Số HĐ VAT</th><th class="px-2 py-3 w-[116px]">Trạng thái VAT</th><th class="px-2 py-3 min-w-[120px]">Ghi chú</th><th class="px-2 py-3 w-[90px] text-center">Tác vụ</th></tr>`;
+          tb = rows.length ? rows.map((r, i) => {
+            const m = calcBizSale(r);
+            return `<tr data-row-id="${esc(r.id)}" class="hover:bg-slate-800/40">
+              <td class="px-2 py-1.5 text-center text-slate-500 font-mono">${i+1}</td>
+              <td class="px-1 py-1.5"><input data-field="saleDate" type="date" value="${esc(r.saleDate||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="orderCode" type="text" value="${esc(r.orderCode||'')}" placeholder="Mã đơn..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-amber-200 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><select data-field="platform" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs">${BIZ_PLATFORMS.map(p=>`<option value="${esc(p)}" class="bg-slate-900" ${(r.platform||'Shopee')===p?'selected':''}>${esc(p)}</option>`).join('')}</select></td>
+              <td class="px-1 py-1.5"><input data-field="shopName" type="text" value="${esc(r.shopName||'')}" placeholder="Tên shop..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="sku" type="text" value="${esc(r.sku||'')}" placeholder="SP01" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-blue-300 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="name" type="text" value="${esc(r.name||'')}" placeholder="Tên SP..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="qty" type="number" min="0" value="${r.qty??1}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-slate-100 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="salePrice" type="number" min="0" step="1000" value="${r.salePrice??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-blue-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="returnQty" type="number" min="0" value="${r.returnQty??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-300 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="damagedQty" type="number" min="0" value="${r.damagedQty??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-rose-300 text-xs" /></td>
+              <td class="c-netq px-2 py-1.5 text-right font-semibold">${m.netQty}</td>
+              <td class="c-rev px-2 py-1.5 text-right font-semibold text-emerald-400 whitespace-nowrap">${fmtVnd(m.netRevenue)}</td>
+              <td class="px-1 py-1.5"><select data-field="orderStatus" class="biz-cell w-full px-2 py-1.5 rounded-lg border text-xs font-medium ${getBizBadgeCls(r.orderStatus||'Hoàn thành')}">${BIZ_SALE_STATUSES.map(s=>`<option value="${esc(s)}" class="bg-slate-900" ${(r.orderStatus||'Hoàn thành')===s?'selected':''}>${esc(s)}</option>`).join('')}</select></td>
+              <td class="px-1 py-1.5"><input data-field="vatInvoiceNo" type="text" value="${esc(r.vatInvoiceNo||'')}" placeholder="Số VAT" class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-cyan-200 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><select data-field="vatStatus" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs ${r.vatStatus==='Đã xuất VAT'?'text-emerald-300':'text-slate-300'}">${BIZ_VAT_SALE_STATUSES.map(v=>`<option value="${esc(v)}" class="bg-slate-900" ${(r.vatStatus||'Chưa xuất VAT')===v?'selected':''}>${esc(v)}</option>`).join('')}</select></td>
+              <td class="px-1 py-1.5"><input data-field="note" type="text" value="${esc(r.note||'')}" placeholder="Trả/hỏng..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
+              <td class="px-1 py-1.5 text-center whitespace-nowrap">
+                <button data-push-payout="${esc(r.id)}" title="Đẩy sang Kho Sàn trả tiền" class="p-1.5 rounded-lg text-emerald-300 hover:bg-emerald-500/15"><i data-lucide="arrow-right-circle" class="w-3.5 h-3.5"></i></button>
+                <button data-biz-dup="${esc(r.id)}" title="Nhân bản" class="p-1.5 rounded-lg text-slate-400 hover:text-blue-300"><i data-lucide="copy" class="w-3.5 h-3.5"></i></button>
+                <button data-biz-del="${esc(r.id)}" title="Xóa" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+              </td>
+            </tr>`;
+          }).join('') : `<tr><td colspan="18" class="py-10 text-center text-slate-400">Sổ chưa có đơn hàng nào. Bấm <strong>+ Thêm dòng</strong> hoặc <strong>Nhập Excel</strong> (hỗ trợ Shopee/TikTok).</td></tr>`;
+          tf = `<tr class="bg-slate-900/95 border-t border-slate-700 text-xs font-semibold"><td colspan="7" class="px-3 py-2.5 text-right text-slate-400">TỔNG CỘNG:</td><td id="bizF1" class="px-2 py-2.5 text-right">0</td><td></td><td id="bizF2" class="px-2 py-2.5 text-right text-amber-300">0</td><td id="bizF3" class="px-2 py-2.5 text-right text-rose-300">0</td><td id="bizF4" class="px-2 py-2.5 text-right">0</td><td id="bizF5" class="px-2 py-2.5 text-right text-emerald-400">0 đ</td><td colspan="5"></td></tr>`;
+        } else {
+          th = `<tr class="bg-slate-900/95 border-b border-slate-800 text-slate-300 text-[11px] uppercase"><th class="px-2 py-3 w-8">#</th><th class="px-2 py-3 w-[122px]">Ngày tiền về</th><th class="px-2 py-3 w-[115px]">Sàn</th><th class="px-2 py-3 min-w-[115px]">Shop</th><th class="px-2 py-3 w-[128px]">Thuộc mã đơn</th><th class="px-2 py-3 w-[118px] text-right">Tiền đơn</th><th class="px-2 py-3 w-[108px] text-right">Phí sàn</th><th class="px-2 py-3 w-[108px] text-right">Phí TT</th><th class="px-2 py-3 w-[108px] text-right">Ship/Voucher</th><th class="px-2 py-3 w-[108px] text-right">Thuế/Khác</th><th class="px-2 py-3 w-[118px] text-right">Tổng bị trừ</th><th class="px-2 py-3 w-[122px] text-right">Thực nhận</th><th class="px-2 py-3 min-w-[150px]">Chi tiết khoản trừ</th><th class="px-2 py-3 w-[128px]">Trạng thái</th><th class="px-2 py-3 w-[70px] text-center">Tác vụ</th></tr>`;
+          tb = rows.length ? rows.map((r, i) => {
+            const m = calcBizPayout(r);
+            return `<tr data-row-id="${esc(r.id)}" class="hover:bg-slate-800/40">
+              <td class="px-2 py-1.5 text-center text-slate-500 font-mono">${i+1}</td>
+              <td class="px-1 py-1.5"><input data-field="payoutDate" type="date" value="${esc(r.payoutDate||'')}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><select data-field="platform" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-200 text-xs">${BIZ_PLATFORMS.map(p=>`<option value="${esc(p)}" class="bg-slate-900" ${(r.platform||'Shopee')===p?'selected':''}>${esc(p)}</option>`).join('')}</select></td>
+              <td class="px-1 py-1.5"><input data-field="shopName" type="text" value="${esc(r.shopName||'')}" placeholder="Tên shop..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-100 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="orderCode" type="text" value="${esc(r.orderCode||'')}" placeholder="Mã đơn..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-amber-200 font-mono text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="grossAmount" type="number" min="0" step="1000" value="${r.grossAmount??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-blue-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="platformFee" type="number" min="0" step="500" value="${r.platformFee??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="paymentFee" type="number" min="0" step="500" value="${r.paymentFee??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="shippingVoucherFee" type="number" min="0" step="500" value="${r.shippingVoucherFee??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-amber-200 text-xs" /></td>
+              <td class="px-1 py-1.5"><input data-field="otherFee" type="number" min="0" step="500" value="${r.otherFee??0}" class="biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-right text-rose-200 text-xs" /></td>
+              <td class="c-fees px-2 py-1.5 text-right font-semibold text-amber-300 whitespace-nowrap">${fmtVnd(m.totalDeducted)}</td>
+              <td class="c-net px-2 py-1.5 text-right font-semibold text-emerald-400 whitespace-nowrap">${fmtVnd(m.netReceived)}</td>
+              <td class="px-1 py-1.5"><input data-field="deductionNote" type="text" value="${esc(r.deductionNote||'')}" placeholder="Các khoản sàn trừ..." class="biz-cell w-full px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 text-xs" /></td>
+              <td class="px-1 py-1.5"><select data-field="payoutStatus" class="biz-cell w-full px-2 py-1.5 rounded-lg border text-xs font-medium ${getBizBadgeCls(r.payoutStatus||'Đã về ví/NH')}">${BIZ_PAYOUT_STATUSES.map(s=>`<option value="${esc(s)}" class="bg-slate-900" ${(r.payoutStatus||'Đã về ví/NH')===s?'selected':''}>${esc(s)}</option>`).join('')}</select></td>
+              <td class="px-1 py-1.5 text-center whitespace-nowrap">
+                <button data-biz-dup="${esc(r.id)}" title="Nhân bản" class="p-1.5 rounded-lg text-slate-400 hover:text-blue-300"><i data-lucide="copy" class="w-3.5 h-3.5"></i></button>
+                <button data-biz-del="${esc(r.id)}" title="Xóa" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+              </td>
+            </tr>`;
+          }).join('') : `<tr><td colspan="15" class="py-10 text-center text-slate-400">Sổ chưa có dòng tiền sàn nào. Bấm <strong>+ Thêm dòng</strong> hoặc <strong>Nhập Excel</strong>.</td></tr>`;
+          tf = `<tr class="bg-slate-900/95 border-t border-slate-700 text-xs font-semibold"><td colspan="5" class="px-3 py-2.5 text-right text-slate-400">TỔNG TIỀN SÀN:</td><td id="bizF1" class="px-2 py-2.5 text-right text-blue-300">0 đ</td><td colspan="4"></td><td id="bizF2" class="px-2 py-2.5 text-right text-amber-300">0 đ</td><td id="bizF3" class="px-2 py-2.5 text-right text-emerald-400">0 đ</td><td colspan="3"></td></tr>`;
+        }
+
+        main.innerHTML = `
+          <div class="max-w-[1520px] mx-auto space-y-4 fade-in">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <button id="bizBackStorageBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 shrink-0">
+                  <i data-lucide="arrow-left" class="w-4 h-4"></i> Kho ${meta.title}
+                </button>
+                <div class="min-w-0">
+                  <input id="bizDocTitleInput" type="text" value="${esc(activeDoc.title || '')}" class="text-lg sm:text-xl font-bold bg-transparent border-b border-transparent hover:border-slate-700 focus:border-blue-500 text-white focus:outline-none w-full max-w-md" />
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="bizAddRowBtn" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 shadow-lg"><i data-lucide="plus" class="w-4 h-4"></i> Thêm dòng</button>
+                <button id="bizImportBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="upload" class="w-4 h-4 text-blue-400"></i> Nhập Excel</button>
+                <button id="bizExportDocBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Xuất .xlsx</button>
+                <button id="bizOpenNewTabBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="external-link" class="w-4 h-4"></i> Tab mới</button>
+                <button id="bizSyncBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="cloud-upload" class="w-4 h-4 text-purple-400"></i> Đồng bộ</button>
+              </div>
+            </div>
+
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div class="glass-card rounded-2xl p-3.5"><div class="text-xs text-slate-400">${kLabels[0]}</div><div id="bizK1" class="text-lg font-bold mt-1 text-slate-100">0</div></div>
               <div class="glass-card rounded-2xl p-3.5"><div class="text-xs text-slate-400">${kLabels[1]}</div><div id="bizK2" class="text-lg font-bold mt-1 text-blue-300">0 đ</div></div>
               <div class="glass-card rounded-2xl p-3.5"><div class="text-xs text-slate-400">${kLabels[2]}</div><div id="bizK3" class="text-lg font-bold mt-1 text-amber-300">0 đ</div></div>
               <div class="glass-card rounded-2xl p-3.5"><div class="text-xs text-slate-400">${kLabels[3]}</div><div id="bizK4" class="text-lg font-bold mt-1 text-emerald-400">0 đ</div></div>
             </div>
+
             <div class="glass-card rounded-2xl p-3 flex flex-wrap items-center gap-2">
               <div class="relative flex-1 min-w-[180px]">
                 <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
@@ -2216,6 +2492,7 @@
               <div class="flex items-center gap-1 text-xs text-slate-400"><span>Từ</span><input id="bizDfInp" type="date" value="${esc(ui.bizDateFrom||'')}" class="px-2 py-1 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-200" /><span>đến</span><input id="bizDtInp" type="date" value="${esc(ui.bizDateTo||'')}" class="px-2 py-1 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-200" /></div>
               ${hasFilters ? `<button id="bizClearBtn" class="px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">Xóa lọc</button>` : ''}
             </div>
+
             <div class="glass-card rounded-2xl overflow-hidden border border-slate-800/90">
               <div class="overflow-x-auto scrollbar-thin">
                 <table class="w-full text-left border-collapse min-w-[1320px] text-xs">
@@ -2225,78 +2502,37 @@
                 </table>
               </div>
             </div>
-          `;
-        }
-
-        main.innerHTML = `
-          <div class="max-w-[1520px] mx-auto space-y-4 fade-in">
-            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div>
-                <h1 class="text-xl sm:text-2xl font-bold flex items-center gap-2.5">
-                  <span class="w-9 h-9 rounded-xl bg-${meta.color}-500/15 border border-${meta.color}-500/30 text-${meta.color}-400 flex items-center justify-center shrink-0">
-                    <i data-lucide="${meta.icon}" class="w-5 h-5"></i>
-                  </span>
-                  ${meta.title}
-                </h1>
-                <p class="text-xs sm:text-sm text-slate-400 mt-1">${meta.desc}</p>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                ${mode !== 'overview' ? `
-                  <button id="bizAddRowBtn" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 shadow-lg">
-                    <i data-lucide="plus" class="w-4 h-4"></i> Thêm dòng
-                  </button>
-                  <button id="bizImportBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5">
-                    <i data-lucide="upload" class="w-4 h-4 text-blue-400"></i> Nhập Excel
-                  </button>
-                ` : ''}
-                <button id="bizOpenNewTabBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 text-xs sm:text-sm font-medium flex items-center gap-1.5" title="Mở trang này ra một tab trình duyệt riêng biệt">
-                  <i data-lucide="external-link" class="w-4 h-4"></i> Mở tab mới
-                </button>
-                <button id="bizExportAllBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 text-xs sm:text-sm font-medium flex items-center gap-1.5">
-                  <i data-lucide="download" class="w-4 h-4"></i> Xuất 5 Sheet
-                </button>
-                <button id="bizSyncBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5">
-                  <i data-lucide="cloud-upload" class="w-4 h-4 text-purple-400"></i> Đồng bộ
-                </button>
-              </div>
-            </div>
-            ${contentHtml}
           </div>
         `;
 
         lucide.createIcons();
-        if (mode !== 'overview') updateBizLiveFooter(mode);
+        updateBizLiveFooter(mode, activeDoc);
 
-        const openTabBtn = document.getElementById('bizOpenNewTabBtn');
-        if (openTabBtn) openTabBtn.onclick = () => openSectionInNewTab(meta.viewId);
-        main.querySelectorAll('[data-open-new-tab]').forEach(b => {
-          b.onclick = () => openSectionInNewTab(b.getAttribute('data-open-new-tab'));
-        });
-        const expBtn = document.getElementById('bizExportAllBtn');
-        if (expBtn) expBtn.onclick = () => exportBizWorkbookXlsx();
-        const synBtn = document.getElementById('bizSyncBtn');
-        if (synBtn) synBtn.onclick = () => syncWithSupabase();
+        document.getElementById('bizBackStorageBtn').onclick = () => { ui.activeBizDocId[mode] = null; renderBizPage(main, mode); };
+        const titleInp = document.getElementById('bizDocTitleInput');
+        if (titleInp) titleInp.onchange = (e) => { activeDoc.title = e.target.value.trim() || 'Sổ không tên'; activeDoc.updatedAt = Date.now(); saveDB(); };
+        document.getElementById('bizExportDocBtn').onclick = () => exportSingleBizDocXlsx(mode, activeDoc);
+        document.getElementById('bizOpenNewTabBtn').onclick = () => openSectionInNewTab(meta.viewId, activeDoc.id);
+        document.getElementById('bizSyncBtn').onclick = () => syncWithSupabase();
 
-        if (mode === 'overview') return;
-
-        const addBtn = document.getElementById('bizAddRowBtn');
-        if (addBtn) addBtn.onclick = () => {
+        document.getElementById('bizAddRowBtn').onclick = () => {
           const today = new Date().toISOString().slice(0, 10);
           let nid = '';
-          if (mode === 'imports') { nid = uid('imp'); db.excelImports.unshift({ id: nid, importDate: today, invoiceNo: '', sku: '', name: '', supplier: '', supplierInfo: '', qty: 1, importPrice: 0, taxRate: 8, paidAmount: 0, vatInvoiceNo: '', vatStatus: 'Chưa có HĐ', note: '', createdAt: Date.now() }); }
-          else if (mode === 'debts') { nid = uid('debt'); db.excelDebts.unshift({ id: nid, date: today, supplier: '', importOrderCode: '', invoiceRef: '', sku: '', totalAmount: 0, paidAmount: 0, status: 'Còn nợ', lastPayDate: '', note: '', createdAt: Date.now() }); }
-          else if (mode === 'sales') { nid = uid('sale'); db.excelSales.unshift({ id: nid, saleDate: today, orderCode: '', platform: 'Shopee', shopName: '', sku: '', name: '', qty: 1, salePrice: 0, returnQty: 0, damagedQty: 0, orderStatus: 'Hoàn thành', vatInvoiceNo: '', vatStatus: 'Chưa xuất VAT', note: '', createdAt: Date.now() }); }
-          else if (mode === 'payouts') { nid = uid('pay'); db.excelPayouts.unshift({ id: nid, payoutDate: today, platform: 'Shopee', shopName: '', orderCode: '', grossAmount: 0, platformFee: 0, paymentFee: 0, shippingVoucherFee: 0, otherFee: 0, deductionNote: '', payoutStatus: 'Đã về ví/NH', createdAt: Date.now() }); }
+          if (!Array.isArray(activeDoc.rows)) activeDoc.rows = [];
+          if (mode === 'imports') { nid = uid('imp'); activeDoc.rows.unshift({ id: nid, importDate: today, invoiceNo: '', sku: '', name: '', supplier: '', supplierInfo: '', qty: 1, importPrice: 0, taxRate: 8, paidAmount: 0, vatInvoiceNo: '', vatStatus: 'Chưa có HĐ', note: '', createdAt: Date.now() }); }
+          else if (mode === 'debts') { nid = uid('debt'); activeDoc.rows.unshift({ id: nid, date: today, supplier: '', importOrderCode: '', invoiceRef: '', sku: '', totalAmount: 0, paidAmount: 0, status: 'Còn nợ', lastPayDate: '', note: '', createdAt: Date.now() }); }
+          else if (mode === 'sales') { nid = uid('sale'); activeDoc.rows.unshift({ id: nid, saleDate: today, orderCode: '', platform: 'Shopee', shopName: '', sku: '', name: '', qty: 1, salePrice: 0, returnQty: 0, damagedQty: 0, orderStatus: 'Hoàn thành', vatInvoiceNo: '', vatStatus: 'Chưa xuất VAT', note: '', createdAt: Date.now() }); }
+          else { nid = uid('pay'); activeDoc.rows.unshift({ id: nid, payoutDate: today, platform: 'Shopee', shopName: '', orderCode: '', grossAmount: 0, platformFee: 0, paymentFee: 0, shippingVoucherFee: 0, otherFee: 0, deductionNote: '', payoutStatus: 'Đã về ví/NH', createdAt: Date.now() }); }
+          activeDoc.updatedAt = Date.now();
           saveDB();
           renderBizPage(main, mode);
           const f = main.querySelector(`tr[data-row-id="${nid}"] input[type="text"]`);
           if (f) f.focus();
         };
 
-        const impBtn = document.getElementById('bizImportBtn');
-        if (impBtn) impBtn.onclick = () => {
+        document.getElementById('bizImportBtn').onclick = () => {
           const inp = document.getElementById('excelSheetImportInput');
-          if (inp) { inp.value = ''; inp.onchange = (e) => handleBizImportFile(e.target.files[0], mode); inp.click(); }
+          if (inp) { inp.value = ''; inp.onchange = (e) => handleBizImportFile(e.target.files[0], mode, activeDoc); inp.click(); }
         };
 
         const sInp = document.getElementById('bizSearchInput');
@@ -2313,16 +2549,15 @@
         if (clr) clr.onclick = () => { ui.bizSearch = ''; ui.bizStatusFilter = 'all'; ui.bizPlatformFilter = 'all'; ui.bizDateFrom = ''; ui.bizDateTo = ''; renderBizPage(main, mode); };
 
         const tbody = document.getElementById('bizTableBody');
-        const getArr = () => mode === 'imports' ? db.excelImports : (mode === 'debts' ? db.excelDebts : (mode === 'sales' ? db.excelSales : db.excelPayouts));
-        const setArr = (nx) => { if (mode === 'imports') db.excelImports = nx; else if (mode === 'debts') db.excelDebts = nx; else if (mode === 'sales') db.excelSales = nx; else db.excelPayouts = nx; };
         if (tbody) {
           const nums = new Set(['qty','importPrice','taxRate','paidAmount','totalAmount','salePrice','returnQty','damagedQty','grossAmount','platformFee','paymentFee','shippingVoucherFee','otherFee']);
           const onEdit = (e) => {
             const el = e.target.closest('.biz-cell'); if (!el) return;
             const tr = el.closest('tr[data-row-id]'); if (!tr) return;
-            const row = getArr().find(x => x.id === tr.getAttribute('data-row-id')); if (!row) return;
+            const row = (activeDoc.rows || []).find(x => x.id === tr.getAttribute('data-row-id')); if (!row) return;
             const field = el.getAttribute('data-field');
             row[field] = nums.has(field) ? (el.value === '' ? 0 : Number(el.value)) : el.value;
+            activeDoc.updatedAt = Date.now();
             if (['status','orderStatus','payoutStatus'].includes(field)) el.className = `biz-cell w-full px-2 py-1.5 rounded-lg border text-xs font-medium ${getBizBadgeCls(el.value)}`;
             else if (field === 'vatStatus') el.className = `biz-cell w-full px-1.5 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs ${(el.value==='Có HĐ VAT'||el.value==='Đã xuất VAT')?'text-emerald-300':'text-slate-300'}`;
             if (mode === 'imports') {
@@ -2336,48 +2571,53 @@
             } else if (mode === 'sales') {
               const m = calcBizSale(row); const q = tr.querySelector('.c-netq'), rv = tr.querySelector('.c-rev');
               if (q) q.textContent = m.netQty; if (rv) rv.textContent = fmtVnd(m.netRevenue);
-            } else if (mode === 'payouts') {
+            } else {
               const m = calcBizPayout(row); const f = tr.querySelector('.c-fees'), n = tr.querySelector('.c-net');
               if (f) f.textContent = fmtVnd(m.totalDeducted); if (n) n.textContent = fmtVnd(m.netReceived);
             }
             saveDB();
-            updateBizLiveFooter(mode);
+            updateBizLiveFooter(mode, activeDoc);
           };
           tbody.addEventListener('input', onEdit);
           tbody.addEventListener('change', onEdit);
           tbody.addEventListener('click', (e) => {
             const pd = e.target.closest('[data-push-debt]');
             if (pd) {
-              const imp = db.excelImports.find(x => x.id === pd.getAttribute('data-push-debt'));
+              const imp = activeDoc.rows.find(x => x.id === pd.getAttribute('data-push-debt'));
               if (imp) {
                 const m = calcBizImport(imp);
-                db.excelDebts.unshift({ id: uid('debt'), date: imp.importDate || new Date().toISOString().slice(0,10), supplier: imp.supplier||'', importOrderCode: imp.invoiceNo||'', invoiceRef: imp.invoiceNo||'', sku: imp.sku||'', totalAmount: Math.round(m.total), paidAmount: Math.round(m.paid), status: m.remaining<=0&&m.total>0?'Đã trả đủ':(m.paid>0?'Trả 1 phần':'Còn nợ'), lastPayDate: '', note: imp.name ? `Nhập ${imp.name} (SL ${m.qty})` : '', createdAt: Date.now() });
-                saveDB(); toast('Đã đẩy sang trang 2. Theo dõi Công nợ!', 'success');
+                if (!db.bizDocs.debts.length) db.bizDocs.debts.unshift({ id: uid('bdoc'), title: 'Sổ Công nợ tự động', createdAt: Date.now(), updatedAt: Date.now(), rows: [] });
+                db.bizDocs.debts[0].rows.unshift({ id: uid('debt'), date: imp.importDate || new Date().toISOString().slice(0,10), supplier: imp.supplier||'', importOrderCode: imp.invoiceNo||'', invoiceRef: imp.invoiceNo||'', sku: imp.sku||'', totalAmount: Math.round(m.total), paidAmount: Math.round(m.paid), status: m.remaining<=0&&m.total>0?'Đã trả đủ':(m.paid>0?'Trả 1 phần':'Còn nợ'), lastPayDate: '', note: imp.name ? `Nhập ${imp.name} (SL ${m.qty})` : '', createdAt: Date.now() });
+                db.bizDocs.debts[0].updatedAt = Date.now();
+                saveDB(); toast(`Đã đẩy vào "${db.bizDocs.debts[0].title}" trong Kho Công nợ!`, 'success');
               }
               return;
             }
             const pp = e.target.closest('[data-push-payout]');
             if (pp) {
-              const sale = db.excelSales.find(x => x.id === pp.getAttribute('data-push-payout'));
+              const sale = activeDoc.rows.find(x => x.id === pp.getAttribute('data-push-payout'));
               if (sale) {
                 const m = calcBizSale(sale);
-                db.excelPayouts.unshift({ id: uid('pay'), payoutDate: new Date().toISOString().slice(0,10), platform: sale.platform||'Shopee', shopName: sale.shopName||'', orderCode: sale.orderCode||'', grossAmount: Math.round(m.netRevenue), platformFee: 0, paymentFee: 0, shippingVoucherFee: 0, otherFee: 0, deductionNote: sale.sku ? `Mã: ${sale.sku}` : '', payoutStatus: 'Chờ đối soát', createdAt: Date.now() });
-                saveDB(); toast('Đã đẩy sang trang 4. Sàn trả tiền về!', 'success');
+                if (!db.bizDocs.payouts.length) db.bizDocs.payouts.unshift({ id: uid('bdoc'), title: 'Sổ Tiền sàn tự động', createdAt: Date.now(), updatedAt: Date.now(), rows: [] });
+                db.bizDocs.payouts[0].rows.unshift({ id: uid('pay'), payoutDate: new Date().toISOString().slice(0,10), platform: sale.platform||'Shopee', shopName: sale.shopName||'', orderCode: sale.orderCode||'', grossAmount: Math.round(m.netRevenue), platformFee: 0, paymentFee: 0, shippingVoucherFee: 0, otherFee: 0, deductionNote: sale.sku ? `Mã: ${sale.sku}` : '', payoutStatus: 'Chờ đối soát', createdAt: Date.now() });
+                db.bizDocs.payouts[0].updatedAt = Date.now();
+                saveDB(); toast(`Đã đẩy vào "${db.bizDocs.payouts[0].title}" trong Kho Sàn trả tiền!`, 'success');
               }
               return;
             }
             const dup = e.target.closest('[data-biz-dup]');
             if (dup) {
-              const arr = getArr(); const id = dup.getAttribute('data-biz-dup');
-              const orig = arr.find(x => x.id === id);
-              if (orig) { arr.splice(arr.findIndex(x => x.id === id) + 1, 0, { ...orig, id: uid(mode.slice(0,3)), createdAt: Date.now() }); saveDB(); renderBizPage(main, mode); toast('Đã nhân bản dòng.', 'success'); }
+              const id = dup.getAttribute('data-biz-dup');
+              const orig = activeDoc.rows.find(x => x.id === id);
+              if (orig) { activeDoc.rows.splice(activeDoc.rows.findIndex(x => x.id === id) + 1, 0, { ...orig, id: uid(mode.slice(0,3)), createdAt: Date.now() }); activeDoc.updatedAt = Date.now(); saveDB(); renderBizPage(main, mode); toast('Đã nhân bản dòng.', 'success'); }
               return;
             }
             const del = e.target.closest('[data-biz-del]');
             if (del) {
               const id = del.getAttribute('data-biz-del');
-              setArr(getArr().filter(x => x.id !== id));
-              saveDB(); deleteExcelRowRemote(id); renderBizPage(main, mode); toast('Đã xóa dòng.', 'info');
+              activeDoc.rows = activeDoc.rows.filter(x => x.id !== id);
+              activeDoc.updatedAt = Date.now();
+              saveDB(); renderBizPage(main, mode); toast('Đã xóa dòng.', 'info');
             }
           });
         }
@@ -5550,7 +5790,7 @@ ${contextStr || 'Chưa có tệp đính kèm.'}${hostCtx}`;
           ...(db.excelImports || []).map(x => ({ id: x.id, user_id: uidUser, kind: 'excel_import', payload: x })),
           ...(db.excelDebts || []).map(x => ({ id: x.id, user_id: uidUser, kind: 'excel_debt', payload: x })),
           ...(db.excelSales || []).map(x => ({ id: x.id, user_id: uidUser, kind: 'excel_sale', payload: x })),
-          ...(db.excelPayouts || []).map(x => ({ id: x.id, user_id: uidUser, kind: 'excel_payout', payload: x })),
+          ...(db.bizDocs ? ['imports','debts','sales','payouts'].flatMap(cat => (db.bizDocs[cat] || []).map(d => ({ id: d.id, user_id: uidUser, kind: 'biz_doc', payload: { ...d, category: cat } }))) : []),
           ...(db.notes || []).map(n => ({ id: n.id, user_id: uidUser, kind: 'note', payload: n })),
           ...(db.tasks || []).map(t => ({ id: t.id, user_id: uidUser, kind: 'task', payload: t })),
           ...(db.files || []).map(f => ({ id: f.id, user_id: uidUser, kind: 'file', payload: f })),
@@ -5695,7 +5935,7 @@ ${contextStr || 'Chưa có tệp đính kèm.'}${hostCtx}`;
             ...(db.excelImports || []).map(x => ({ id: x.id, user_id: uidUser, kind: 'excel_import', payload: x })),
             ...(db.excelDebts || []).map(x => ({ id: x.id, user_id: uidUser, kind: 'excel_debt', payload: x })),
             ...(db.excelSales || []).map(x => ({ id: x.id, user_id: uidUser, kind: 'excel_sale', payload: x })),
-            ...(db.excelPayouts || []).map(x => ({ id: x.id, user_id: uidUser, kind: 'excel_payout', payload: x }))
+            ...(db.bizDocs ? ['imports','debts','sales','payouts'].flatMap(cat => (db.bizDocs[cat] || []).map(d => ({ id: d.id, user_id: uidUser, kind: 'biz_doc', payload: { ...d, category: cat } }))) : [])
           ];
           rows.push({
             id: `prefs_${uidUser}`,
@@ -5728,6 +5968,7 @@ ${contextStr || 'Chưa có tệp đính kèm.'}${hostCtx}`;
             const rDebt = remote.filter(r => r.kind === 'excel_debt').map(r => r.payload);
             const rSale = remote.filter(r => r.kind === 'excel_sale').map(r => r.payload);
             const rPay = remote.filter(r => r.kind === 'excel_payout').map(r => r.payload);
+            const rBizDocs = remote.filter(r => r.kind === 'biz_doc' && r.payload && r.payload.category).map(r => r.payload);
             const rPrefs = remote.find(r => r.kind === 'prefs' && r.payload);
             if (rFiles.length) db.files = rFiles;
             if (rNotes.length) db.notes = rNotes;
@@ -5737,6 +5978,12 @@ ${contextStr || 'Chưa có tệp đính kèm.'}${hostCtx}`;
             if (rDebt.length) db.excelDebts = rDebt;
             if (rSale.length) db.excelSales = rSale;
             if (rPay.length) db.excelPayouts = rPay;
+            if (rBizDocs.length) {
+              db.bizDocs = { imports: [], debts: [], sales: [], payouts: [] };
+              rBizDocs.forEach(d => {
+                if (db.bizDocs[d.category]) db.bizDocs[d.category].push(d);
+              });
+            }
             if (rPrefs && rPrefs.payload) {
               if (rPrefs.payload.geminiKey && (!db.cloud.geminiKey || !db.cloud.geminiKey.trim())) db.cloud.geminiKey = rPrefs.payload.geminiKey;
               if (rPrefs.payload.bgColor !== undefined && !db.settings.bgColor) db.settings.bgColor = rPrefs.payload.bgColor;
@@ -6541,6 +6788,11 @@ ${contextStr || 'Chưa có tệp đính kèm.'}${hostCtx}`;
         const qView = new URLSearchParams(window.location.search).get('view');
         const validViews = new Set(['dashboard','drive','excel','biz_overview','biz_imports','biz_debts','biz_sales','biz_payouts','search','notes','tasks','calendar','ai','favorites','trash','security','backup','notifications','account','settings','help']);
         if (qView && validViews.has(qView)) ui.view = qView;
+        const qDoc = new URLSearchParams(window.location.search).get('doc');
+        if (qDoc && qView && qView.startsWith('biz_')) {
+          const modeKey = qView.replace('biz_', '');
+          if (ui.activeBizDocId && modeKey in ui.activeBizDocId) ui.activeBizDocId[modeKey] = qDoc;
+        }
       } catch (_) {}
       window.addEventListener('storage', (ev) => {
         if (ev.key === DB_KEY && ev.newValue) {
