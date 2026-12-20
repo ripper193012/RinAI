@@ -122,6 +122,7 @@
   <input type="file" id="driveUploadInput" multiple class="hidden" />
   <input type="file" id="backupImportInput" accept=".json,application/json" class="hidden" />
   <input type="file" id="excelSheetImportInput" accept=".xlsx,.xls,.csv" class="hidden" />
+  <input type="file" id="bizAnyFileInput" multiple class="hidden" />
 
   <!-- 0. GUSANPOLO OFFICIAL WEBSITE LANDING -->
   <section id="landingWeb" class="hidden fixed inset-0 z-40 cosmic-bg overflow-y-auto scrollbar-thin">
@@ -665,6 +666,7 @@
         bizDateFrom: '',
         bizDateTo: '',
         bizFolderSearch: '',
+        bizFolderTypeFilter: 'all',
         activeBizDocId: { imports: null, debts: null, sales: null, payouts: null },
         driveViewMode: 'grid',
         driveSort: 'name',
@@ -825,6 +827,114 @@
           const tx = idb.transaction('media', 'readwrite');
           tx.objectStore('media').delete('bg_media');
         } catch (e) {}
+      }
+
+      const BIZ_FILE_IDB_NAME = 'gusanpolo_bizfiles_v1';
+      let activeBizPreviewObjUrl = '';
+      function openBizFileIdb() {
+        return new Promise((resolve, reject) => {
+          try {
+            const req = indexedDB.open(BIZ_FILE_IDB_NAME, 1);
+            req.onupgradeneeded = () => {
+              if (!req.result.objectStoreNames.contains('blobs')) req.result.createObjectStore('blobs');
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          } catch (e) { reject(e); }
+        });
+      }
+      async function saveBizFileBlob(id, blob) {
+        const idb = await openBizFileIdb();
+        return new Promise((resolve, reject) => {
+          const tx = idb.transaction('blobs', 'readwrite');
+          tx.objectStore('blobs').put(blob, id);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        });
+      }
+      async function loadBizFileBlob(id) {
+        try {
+          const idb = await openBizFileIdb();
+          return await new Promise((resolve, reject) => {
+            const tx = idb.transaction('blobs', 'readonly');
+            const req = tx.objectStore('blobs').get(id);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => reject(req.error);
+          });
+        } catch (e) { return null; }
+      }
+      async function deleteBizFileBlob(id) {
+        try {
+          const idb = await openBizFileIdb();
+          const tx = idb.transaction('blobs', 'readwrite');
+          tx.objectStore('blobs').delete(id);
+        } catch (e) {}
+      }
+      function isSpreadsheetFileName(name) {
+        return /\.(xlsx|xls|csv)$/i.test(name || '');
+      }
+      function getBizFileVisual(ext, mime) {
+        const e = (ext || '').toLowerCase();
+        const m = (mime || '').toLowerCase();
+        if (m.startsWith('image/') || ['png','jpg','jpeg','gif','webp','bmp','svg','heic','avif'].includes(e)) {
+          return { icon: 'image', color: 'purple', label: 'Hình ảnh', cat: 'image' };
+        }
+        if (m === 'application/pdf' || e === 'pdf') {
+          return { icon: 'file-text', color: 'rose', label: 'PDF', cat: 'doc' };
+        }
+        if (['doc','docx','odt','rtf'].includes(e) || m.includes('word')) {
+          return { icon: 'file-type', color: 'blue', label: 'Word', cat: 'doc' };
+        }
+        if (['ppt','pptx'].includes(e)) {
+          return { icon: 'presentation', color: 'amber', label: 'PowerPoint', cat: 'doc' };
+        }
+        if (['xml','json','txt','md','html','htm','log','ini','yml','yaml'].includes(e) || m.startsWith('text/')) {
+          return { icon: 'file-code', color: 'cyan', label: (e || 'TXT').toUpperCase(), cat: 'doc' };
+        }
+        if (m.startsWith('video/') || ['mp4','mov','webm','mkv','avi'].includes(e)) {
+          return { icon: 'film', color: 'amber', label: 'Video', cat: 'other' };
+        }
+        if (m.startsWith('audio/') || ['mp3','wav','m4a','ogg','flac'].includes(e)) {
+          return { icon: 'music', color: 'pink', label: 'Âm thanh', cat: 'other' };
+        }
+        if (['zip','rar','7z','tar','gz'].includes(e)) {
+          return { icon: 'archive', color: 'orange', label: 'File nén', cat: 'other' };
+        }
+        return { icon: 'file', color: 'slate', label: (e || 'FILE').toUpperCase(), cat: 'other' };
+      }
+      function dataUrlToBlob(dataUrl) {
+        try {
+          const parts = dataUrl.split(',');
+          const mime = (parts[0].match(/:(.*?);/) || [])[1] || 'application/octet-stream';
+          const bin = atob(parts[1] || '');
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          return new Blob([arr], { type: mime });
+        } catch (e) { return null; }
+      }
+      async function getBizStoredFileBlob(doc) {
+        if (!doc) return null;
+        if (doc.storageMode === 'idb') {
+          const b = await loadBizFileBlob(doc.id);
+          if (b) return b;
+        }
+        if (doc.dataUrl) return dataUrlToBlob(doc.dataUrl);
+        return null;
+      }
+      async function downloadBizStoredFile(doc) {
+        const blob = await getBizStoredFileBlob(doc);
+        if (!blob) {
+          toast('Không tìm thấy dữ liệu tệp trên thiết bị này (file >1.2MB chỉ lưu cục bộ trên máy đã tải lên).', 'error');
+          return;
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = doc.fileName || doc.title || 'tep-luu-tru';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
       }
 
       function applyThemeAndPrefs() {
@@ -2031,33 +2141,123 @@
         return out;
       }
 
-      function handleBizImportFile(file, mode, targetDoc = null) {
-        if (!file || typeof window.XLSX === 'undefined') return;
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          try {
-            const wb = window.XLSX.read(new Uint8Array(ev.target.result), { type: 'array' });
-            const json = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
-            if (!json.length) { toast('Tệp Excel trống.', 'error'); return; }
-            const parsedRows = parseBizImportRows(json, (file.name || '').toLowerCase(), mode);
-            ensureBizDocs();
-            if (targetDoc) {
-              targetDoc.rows = [...parsedRows, ...(targetDoc.rows || [])];
-              targetDoc.updatedAt = Date.now();
-            } else {
-              const title = (file.name || 'Sổ nhập từ Excel').replace(/\.(xlsx|xls|csv)$/i, '');
-              const newDoc = { id: uid('bdoc'), title, createdAt: Date.now(), updatedAt: Date.now(), rows: parsedRows };
-              db.bizDocs[mode].unshift(newDoc);
-              ui.activeBizDocId[mode] = newDoc.id;
+      function readFileAsArrayBufferAsync(file) {
+        return new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = (e) => resolve(e.target.result);
+          r.onerror = () => reject(r.error);
+          r.readAsArrayBuffer(file);
+        });
+      }
+      function readFileAsDataUrlAsync(file) {
+        return new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = (e) => resolve(e.target.result);
+          r.onerror = () => reject(r.error);
+          r.readAsDataURL(file);
+        });
+      }
+      function readFileAsTextAsync(file) {
+        return new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = (e) => resolve(e.target.result);
+          r.onerror = () => reject(r.error);
+          r.readAsText(file);
+        });
+      }
+
+      async function handleBizImportFiles(fileList, mode, targetDoc = null) {
+        const files = Array.from(fileList || []).filter(Boolean);
+        if (!files.length) return;
+        ensureBizDocs();
+        const INLINE_LIMIT = 1200000; // 1.2 MB inline (syncs to Cloud); larger saved to IndexedDB
+        let sheetCount = 0, totalRows = 0, fileCount = 0, failCount = 0;
+        let lastCreatedId = null;
+
+        for (const file of files) {
+          const fname = file.name || 'tep-khong-ten';
+          const ext = fname.includes('.') ? fname.split('.').pop().toLowerCase() : '';
+          if (isSpreadsheetFileName(fname) && typeof window.XLSX !== 'undefined') {
+            try {
+              const buf = await readFileAsArrayBufferAsync(file);
+              const wb = window.XLSX.read(new Uint8Array(buf), { type: 'array' });
+              const json = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+              if (!json.length) { failCount++; continue; }
+              const parsedRows = parseBizImportRows(json, fname.toLowerCase(), mode);
+              if (targetDoc && targetDoc.docType !== 'file') {
+                targetDoc.rows = [...parsedRows, ...(targetDoc.rows || [])];
+                targetDoc.updatedAt = Date.now();
+              } else {
+                const title = fname.replace(/\.(xlsx|xls|csv)$/i, '');
+                const newDoc = { id: uid('bdoc'), docType: 'sheet', title, createdAt: Date.now(), updatedAt: Date.now(), rows: parsedRows };
+                db.bizDocs[mode].unshift(newDoc);
+                lastCreatedId = newDoc.id;
+              }
+              sheetCount++;
+              totalRows += parsedRows.length;
+            } catch (_) {
+              failCount++;
             }
-            saveDB();
-            renderMainView();
-            toast(`Đã nhập ${parsedRows.length} dòng từ ${file.name}!`, 'success');
-          } catch (_) {
-            toast('Không thể đọc tệp Excel này.', 'error');
+          } else {
+            try {
+              const fid = uid('bfile');
+              const mime = file.type || '';
+              let storageMode = 'inline';
+              let dataUrl = '';
+              let textPreview = '';
+              const isTextLike = mime.startsWith('text/') || ['xml','json','txt','md','html','htm','log','ini','yml','yaml'].includes(ext);
+              if (isTextLike && file.size <= 120000) {
+                try { textPreview = await readFileAsTextAsync(file); } catch (_) {}
+              }
+              if (file.size <= INLINE_LIMIT) {
+                dataUrl = await readFileAsDataUrlAsync(file);
+              } else {
+                storageMode = 'idb';
+                await saveBizFileBlob(fid, file);
+              }
+              const newFileDoc = {
+                id: fid,
+                docType: 'file',
+                title: fname,
+                fileName: fname,
+                fileExt: ext,
+                mimeType: mime,
+                size: file.size || 0,
+                storageMode,
+                dataUrl,
+                textPreview,
+                meta: { date: new Date().toISOString().slice(0, 10), refCode: '', partner: '', amount: 0, note: '' },
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+                rows: []
+              };
+              db.bizDocs[mode].unshift(newFileDoc);
+              lastCreatedId = fid;
+              fileCount++;
+            } catch (_) {
+              failCount++;
+            }
           }
-        };
-        reader.readAsArrayBuffer(file);
+        }
+
+        if (sheetCount > 0 || fileCount > 0) {
+          if (!targetDoc && files.length === 1 && lastCreatedId) {
+            ui.activeBizDocId[mode] = lastCreatedId;
+          }
+          saveDB();
+          renderMainView();
+          const parts = [];
+          if (sheetCount) parts.push(`${sheetCount} sổ bảng tính (${totalRows} dòng)`);
+          if (fileCount) parts.push(`${fileCount} tệp lưu trữ`);
+          toast(`Đã nhập ${parts.join(' và ')} vào kho!`, 'success');
+        } else if (failCount) {
+          toast('Không thể đọc tệp đã chọn.', 'error');
+        }
+      }
+
+      function handleBizImportFile(file, mode, targetDoc = null) {
+        if (!file) return;
+        handleBizImportFiles([file], mode, targetDoc);
       }
 
       function updateBizLiveFooter(mode, doc) {
@@ -2131,19 +2331,19 @@
 
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 ${[
-                  { id: 'biz_imports', t: '1. Kho Nhập hàng', n: db.bizDocs.imports.length, cls: 'border-blue-500/30 bg-blue-500/10 text-blue-300' },
-                  { id: 'biz_debts', t: '2. Kho Công nợ NCC', n: db.bizDocs.debts.length, cls: 'border-rose-500/30 bg-rose-500/10 text-rose-300' },
-                  { id: 'biz_sales', t: '3. Kho Hàng bán ra', n: db.bizDocs.sales.length, cls: 'border-indigo-500/30 bg-indigo-500/10 text-indigo-300' },
-                  { id: 'biz_payouts', t: '4. Kho Sàn trả tiền', n: db.bizDocs.payouts.length, cls: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' }
-                ].map(c => `
+                  { id: 'biz_imports', t: '1. Kho Nhập hàng', list: db.bizDocs.imports, cls: 'border-blue-500/30 bg-blue-500/10 text-blue-300' },
+                  { id: 'biz_debts', t: '2. Kho Công nợ NCC', list: db.bizDocs.debts, cls: 'border-rose-500/30 bg-rose-500/10 text-rose-300' },
+                  { id: 'biz_sales', t: '3. Kho Hàng bán ra', list: db.bizDocs.sales, cls: 'border-indigo-500/30 bg-indigo-500/10 text-indigo-300' },
+                  { id: 'biz_payouts', t: '4. Kho Sàn trả tiền', list: db.bizDocs.payouts, cls: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' }
+                ].map(c => { const sc = c.list.filter(x => x.docType !== 'file').length; const fc = c.list.filter(x => x.docType === 'file').length; return `
                   <div class="p-4 rounded-2xl border ${c.cls} flex flex-col justify-between gap-3">
-                    <div><div class="font-bold text-sm flex items-center gap-2"><i data-lucide="folder" class="w-4 h-4"></i> ${c.t}</div><div class="text-xs text-slate-300/80 mt-1">${c.n} sổ đang lưu trữ</div></div>
+                    <div><div class="font-bold text-sm flex items-center gap-2"><i data-lucide="folder" class="w-4 h-4"></i> ${c.t}</div><div class="text-xs text-slate-300/80 mt-1">${sc} sổ bảng tính · ${fc} tệp lưu trữ</div></div>
                     <div class="flex items-center gap-2">
                       <button data-goto="${c.id}" class="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-white text-xs font-medium">Mở kho</button>
                       <button data-open-new-tab="${c.id}" class="py-1.5 px-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-200 text-xs flex items-center gap-1"><i data-lucide="external-link" class="w-3.5 h-3.5"></i> Tab mới</button>
                     </div>
                   </div>
-                `).join('')}
+                `; }).join('')}
               </div>
 
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -2175,19 +2375,33 @@
         const activeDocId = ui.activeBizDocId[mode];
         const activeDoc = activeDocId ? docs.find(d => d.id === activeDocId) : null;
 
-        // 2A. STORAGE VIEW (DẠNG LƯU TRỮ — CHƯA MỞ SỔ CỤ THỂ)
+        // 2A. STORAGE VIEW (DẠNG LƯU TRỮ — SỔ BẢNG TÍNH & MỌI LOẠI FILE)
         if (!activeDoc) {
           const fq = (ui.bizFolderSearch || '').trim().toLowerCase();
-          const visibleDocs = docs.filter(d => !fq || (d.title || '').toLowerCase().includes(fq));
+          const fType = ui.bizFolderTypeFilter || 'all';
+          const visibleDocs = docs.filter(d => {
+            const isFile = d.docType === 'file';
+            if (fType === 'sheet' && isFile) return false;
+            if (fType !== 'all' && fType !== 'sheet') {
+              if (!isFile) return false;
+              const vis = getBizFileVisual(d.fileExt, d.mimeType);
+              if (vis.cat !== fType) return false;
+            }
+            if (!fq) return true;
+            const hay = [d.title, d.fileName, d.fileExt, d.meta?.refCode, d.meta?.partner, d.meta?.note].filter(Boolean).join(' ').toLowerCase();
+            return hay.includes(fq);
+          });
+          const sheetTotal = docs.filter(d => d.docType !== 'file').length;
+          const fileTotal = docs.filter(d => d.docType === 'file').length;
           main.innerHTML = `
-            <div class="max-w-6xl mx-auto space-y-5 fade-in">
+            <div id="bizVaultDropArea" class="max-w-6xl mx-auto space-y-5 fade-in rounded-2xl transition-all">
               <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
-                  <h1 class="text-xl sm:text-2xl font-bold flex items-center gap-2.5">
+                  <h1 class="text-xl sm:text-2xl font-bold flex items-center gap-2.5 flex-wrap">
                     <span class="w-9 h-9 rounded-xl bg-${meta.color}-500/15 border border-${meta.color}-500/30 text-${meta.color}-400 flex items-center justify-center shrink-0">
                       <i data-lucide="${meta.icon}" class="w-5 h-5"></i>
                     </span>
-                    ${meta.title} <span class="text-xs font-normal px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">Kho lưu trữ (${docs.length} sổ)</span>
+                    ${meta.title} <span class="text-xs font-normal px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300">Kho lưu trữ (${sheetTotal} sổ · ${fileTotal} file)</span>
                   </h1>
                   <p class="text-xs sm:text-sm text-slate-400 mt-1">${meta.desc}</p>
                 </div>
@@ -2195,8 +2409,8 @@
                   <button id="bizCreateDocBtn" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 shadow-lg">
                     <i data-lucide="file-plus-2" class="w-4 h-4"></i> Tạo sổ mới
                   </button>
-                  <button id="bizImportNewDocBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5">
-                    <i data-lucide="upload" class="w-4 h-4 text-blue-400"></i> Nhập file Excel
+                  <button id="bizImportNewDocBtn" class="px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-200 text-xs sm:text-sm font-medium flex items-center gap-1.5">
+                    <i data-lucide="upload" class="w-4 h-4 text-blue-400"></i> Tải file lên (Mọi loại)
                   </button>
                   <button id="bizOpenNewTabBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 text-xs sm:text-sm font-medium flex items-center gap-1.5">
                     <i data-lucide="external-link" class="w-4 h-4"></i> Mở tab mới
@@ -2207,24 +2421,73 @@
                 </div>
               </div>
 
-              <div class="glass-card rounded-2xl p-3 flex items-center gap-2">
+              <div class="glass-card rounded-2xl p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                 <div class="relative flex-1">
                   <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
-                  <input id="bizFolderSearchInp" type="text" value="${esc(ui.bizFolderSearch || '')}" placeholder="Tìm tên sổ đã lưu trong kho ${meta.title}..." class="w-full pl-9 pr-3 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800 text-sm text-slate-100" />
+                  <input id="bizFolderSearchInp" type="text" value="${esc(ui.bizFolderSearch || '')}" placeholder="Tìm tên sổ, tên file, mã đơn, số HĐ VAT, nhà cung cấp..." class="w-full pl-9 pr-3 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800 text-sm text-slate-100" />
                 </div>
+                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                  ${[
+                    { id: 'all', label: 'Tất cả' },
+                    { id: 'sheet', label: 'Bảng tính' },
+                    { id: 'doc', label: 'PDF / Tài liệu' },
+                    { id: 'image', label: 'Hình ảnh' },
+                    { id: 'other', label: 'File khác' }
+                  ].map(p => `<button data-biz-type-filter="${p.id}" class="px-2.5 py-1.5 rounded-xl border transition-colors ${fType === p.id ? 'bg-blue-600/25 border-blue-500/50 text-blue-200 font-medium' : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200'}">${p.label}</button>`).join('')}
+                </div>
+              </div>
+
+              <div id="bizDropHint" class="rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/40 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                <span class="flex items-center gap-2"><i data-lucide="upload-cloud" class="w-4 h-4 text-blue-400 shrink-0"></i> Kéo thả bất kỳ file nào vào đây (Excel, CSV, PDF hóa đơn, Ảnh chụp bill, Word, XML, ZIP, Video...) — file Excel/CSV tự mở thành bảng tính, mọi file khác được lưu nguyên bản trong kho.</span>
+                <button id="bizQuickUploadLink" class="text-blue-400 hover:underline font-medium shrink-0">Chọn nhiều file...</button>
               </div>
 
               ${visibleDocs.length ? `
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   ${visibleDocs.map(d => {
-                    const sum = calcDocSummary(mode, d);
                     const dtStr = new Date(d.updatedAt || d.createdAt || Date.now()).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                    if (d.docType === 'file') {
+                      const vis = getBizFileVisual(d.fileExt, d.mimeType);
+                      const isImgInline = vis.cat === 'image' && d.dataUrl;
+                      const amt = Number(d.meta?.amount || 0);
+                      return `
+                        <div class="glass-card rounded-2xl p-4 border border-slate-800 hover:border-${vis.color}-500/50 transition-all flex flex-col justify-between gap-3 group">
+                          <div class="cursor-pointer" data-open-doc="${esc(d.id)}">
+                            <div class="flex items-start gap-2.5">
+                              ${isImgInline
+                                ? `<img src="${d.dataUrl}" alt="${esc(d.title)}" class="w-11 h-11 rounded-xl object-cover border border-slate-700 shrink-0" />`
+                                : `<span class="w-11 h-11 rounded-xl bg-${vis.color}-500/15 text-${vis.color}-400 flex items-center justify-center shrink-0"><i data-lucide="${vis.icon}" class="w-5 h-5"></i></span>`}
+                              <div class="min-w-0 flex-1">
+                                <h3 class="font-bold text-sm text-white truncate group-hover:text-${vis.color}-300 transition-colors" title="${esc(d.title)}">${esc(d.title || 'Tệp không tên')}</h3>
+                                <p class="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                                  <span class="px-1.5 py-0.5 rounded bg-${vis.color}-500/15 text-${vis.color}-300 font-semibold uppercase text-[10px]">${esc(vis.label)}</span>
+                                  <span>${fmtSize(d.size)}</span>
+                                  <span>· ${d.storageMode === 'idb' ? 'Lưu máy' : 'Cloud'}</span>
+                                </p>
+                              </div>
+                            </div>
+                            <div class="mt-3 pt-3 border-t border-slate-800/80 text-xs flex items-center justify-between gap-2 text-slate-300">
+                              <div class="truncate">${d.meta?.refCode ? `HĐ/Đơn: <strong class="text-cyan-300">${esc(d.meta.refCode)}</strong>` : (d.meta?.partner ? esc(d.meta.partner) : `<span class="text-slate-500">${dtStr}</span>`)}</div>
+                              ${amt > 0 ? `<div class="font-semibold text-amber-300 shrink-0">${fmtVnd(amt)}</div>` : ''}
+                            </div>
+                          </div>
+                          <div class="flex items-center gap-1.5 pt-2 border-t border-slate-800/60">
+                            <button data-open-doc="${esc(d.id)}" class="flex-1 py-1.5 px-2.5 rounded-xl bg-${vis.color}-600/20 hover:bg-${vis.color}-600/35 border border-${vis.color}-500/30 text-${vis.color}-200 text-xs font-medium flex items-center justify-center gap-1"><i data-lucide="eye" class="w-3.5 h-3.5"></i> Mở file</button>
+                            <button data-open-doc-tab="${esc(d.id)}" title="Mở file này sang tab mới" class="p-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-cyan-300"><i data-lucide="external-link" class="w-3.5 h-3.5"></i></button>
+                            <button data-dl-file="${esc(d.id)}" title="Tải file về máy" class="p-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-emerald-300"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+                            <button data-ren-doc="${esc(d.id)}" title="Đổi tên" class="p-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-300"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                            <button data-del-doc="${esc(d.id)}" title="Xóa file" class="p-1.5 rounded-xl bg-slate-900/90 hover:bg-rose-500/20 border border-slate-700 text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                          </div>
+                        </div>
+                      `;
+                    }
+                    const sum = calcDocSummary(mode, d);
                     return `
                       <div class="glass-card rounded-2xl p-4 border border-slate-800 hover:border-${meta.color}-500/50 transition-all flex flex-col justify-between gap-3 group">
                         <div class="cursor-pointer" data-open-doc="${esc(d.id)}">
                           <div class="flex items-start justify-between gap-2">
                             <div class="flex items-center gap-2.5 min-w-0">
-                              <span class="w-10 h-10 rounded-xl bg-${meta.color}-500/15 text-${meta.color}-400 flex items-center justify-center shrink-0"><i data-lucide="file-spreadsheet" class="w-5 h-5"></i></span>
+                              <span class="w-11 h-11 rounded-xl bg-${meta.color}-500/15 text-${meta.color}-400 flex items-center justify-center shrink-0"><i data-lucide="file-spreadsheet" class="w-5 h-5"></i></span>
                               <div class="min-w-0">
                                 <h3 class="font-bold text-sm text-white truncate group-hover:text-${meta.color}-300 transition-colors">${esc(d.title || 'Sổ không tên')}</h3>
                                 <p class="text-[11px] text-slate-400 mt-0.5">${sum.count} dòng · ${dtStr}</p>
@@ -2250,13 +2513,18 @@
               ` : `
                 <div class="glass-card rounded-2xl p-12 text-center space-y-3 border border-dashed border-slate-700">
                   <div class="w-14 h-14 rounded-2xl bg-${meta.color}-500/10 text-${meta.color}-400 mx-auto flex items-center justify-center"><i data-lucide="folder-open" class="w-7 h-7"></i></div>
-                  <h3 class="text-base font-bold text-white">Kho ${meta.title} đang trống</h3>
-                  <p class="text-xs text-slate-400 max-w-md mx-auto">Bấm <strong>Tạo sổ mới</strong> để tạo sổ lưu trữ (ví dụ: "${meta.defaultDocPrefix} Tháng 12") hoặc bấm <strong>Nhập file Excel</strong> để tải file có sẵn vào kho.</p>
+                  <h3 class="text-base font-bold text-white">${docs.length ? 'Không tìm thấy mục phù hợp' : `Kho ${meta.title} đang trống`}</h3>
+                  <p class="text-xs text-slate-400 max-w-md mx-auto">Bấm <strong>Tạo sổ mới</strong> để tạo bảng tính theo dõi hoặc bấm <strong>Tải file lên (Mọi loại)</strong> để lưu Excel, PDF hóa đơn, ảnh chụp bill, Word, XML...</p>
                 </div>
               `}
             </div>
           `;
           lucide.createIcons();
+
+          const triggerAnyUpload = () => {
+            const inp = document.getElementById('bizAnyFileInput');
+            if (inp) { inp.value = ''; inp.onchange = (e) => handleBizImportFiles(e.target.files, mode, null); inp.click(); }
+          };
 
           const createBtn = document.getElementById('bizCreateDocBtn');
           if (createBtn) createBtn.onclick = () => {
@@ -2274,7 +2542,7 @@
             document.getElementById('mCancel').onclick = closeModal;
             document.getElementById('mCreateBizDoc').onclick = () => {
               const t = (document.getElementById('newBizDocName').value || '').trim() || defaultName;
-              const nd = { id: uid('bdoc'), title: t, createdAt: Date.now(), updatedAt: Date.now(), rows: [] };
+              const nd = { id: uid('bdoc'), docType: 'sheet', title: t, createdAt: Date.now(), updatedAt: Date.now(), rows: [] };
               db.bizDocs[mode].unshift(nd);
               ui.activeBizDocId[mode] = nd.id;
               saveDB(); closeModal(); renderBizPage(main, mode);
@@ -2283,16 +2551,31 @@
           };
 
           const impNewBtn = document.getElementById('bizImportNewDocBtn');
-          if (impNewBtn) impNewBtn.onclick = () => {
-            const inp = document.getElementById('excelSheetImportInput');
-            if (inp) { inp.value = ''; inp.onchange = (e) => handleBizImportFile(e.target.files[0], mode, null); inp.click(); }
-          };
+          if (impNewBtn) impNewBtn.onclick = triggerAnyUpload;
+          const qUpLink = document.getElementById('bizQuickUploadLink');
+          if (qUpLink) qUpLink.onclick = triggerAnyUpload;
           document.getElementById('bizOpenNewTabBtn').onclick = () => openSectionInNewTab(meta.viewId);
           document.getElementById('bizSyncBtn').onclick = () => syncWithSupabase();
+
+          const dropArea = document.getElementById('bizVaultDropArea');
+          if (dropArea) {
+            dropArea.ondragover = (e) => { e.preventDefault(); dropArea.classList.add('ring-2', 'ring-blue-500/60'); };
+            dropArea.ondragleave = () => dropArea.classList.remove('ring-2', 'ring-blue-500/60');
+            dropArea.ondrop = (e) => {
+              e.preventDefault();
+              dropArea.classList.remove('ring-2', 'ring-blue-500/60');
+              if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+                handleBizImportFiles(e.dataTransfer.files, mode, null);
+              }
+            };
+          }
 
           const fInp = document.getElementById('bizFolderSearchInp');
           if (fInp) fInp.oninput = (e) => { ui.bizFolderSearch = e.target.value; const p = e.target.selectionStart; renderBizPage(main, mode); const nx = document.getElementById('bizFolderSearchInp'); if (nx) { nx.focus(); try { nx.setSelectionRange(p, p); } catch(_){} } };
 
+          main.querySelectorAll('[data-biz-type-filter]').forEach(btn => {
+            btn.onclick = () => { ui.bizFolderTypeFilter = btn.getAttribute('data-biz-type-filter'); renderBizPage(main, mode); };
+          });
           main.querySelectorAll('[data-open-doc]').forEach(el => {
             el.onclick = () => { ui.activeBizDocId[mode] = el.getAttribute('data-open-doc'); ui.bizSearch = ''; ui.bizStatusFilter = 'all'; ui.bizPlatformFilter = 'all'; renderBizPage(main, mode); };
           });
@@ -2302,13 +2585,16 @@
           main.querySelectorAll('[data-exp-doc]').forEach(el => {
             el.onclick = () => { const d = docs.find(x => x.id === el.getAttribute('data-exp-doc')); if (d) exportSingleBizDocXlsx(mode, d); };
           });
+          main.querySelectorAll('[data-dl-file]').forEach(el => {
+            el.onclick = () => { const d = docs.find(x => x.id === el.getAttribute('data-dl-file')); if (d) downloadBizStoredFile(d); };
+          });
           main.querySelectorAll('[data-ren-doc]').forEach(el => {
             el.onclick = () => {
               const d = docs.find(x => x.id === el.getAttribute('data-ren-doc'));
               if (!d) return;
               openModal(`
                 <div class="p-5 space-y-3 text-xs">
-                  <div class="flex justify-between items-center"><h3 class="font-semibold text-sm text-white">Đổi tên sổ</h3><button id="mC" class="text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+                  <div class="flex justify-between items-center"><h3 class="font-semibold text-sm text-white">Đổi tên mục lưu trữ</h3><button id="mC" class="text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
                   <input id="renBizDocName" type="text" value="${esc(d.title)}" class="w-full px-3 py-2 bg-space-850 border border-slate-700 rounded-xl text-white outline-none" />
                   <div class="flex justify-end gap-2"><button id="mCancel" class="px-3 py-1.5 text-slate-400">Hủy</button><button id="mSaveRenDoc" class="px-4 py-1.5 bg-blue-600 text-white rounded-xl font-medium">Lưu tên</button></div>
                 </div>
@@ -2318,17 +2604,152 @@
               document.getElementById('mCancel').onclick = closeModal;
               document.getElementById('mSaveRenDoc').onclick = () => {
                 const nt = (document.getElementById('renBizDocName').value || '').trim();
-                if (nt) { d.title = nt; d.updatedAt = Date.now(); saveDB(); closeModal(); renderBizPage(main, mode); toast('Đã đổi tên sổ.', 'success'); }
+                if (nt) { d.title = nt; d.updatedAt = Date.now(); saveDB(); closeModal(); renderBizPage(main, mode); toast('Đã đổi tên.', 'success'); }
               };
             };
           });
           main.querySelectorAll('[data-del-doc]').forEach(el => {
             el.onclick = () => {
               const id = el.getAttribute('data-del-doc');
+              const target = docs.find(x => x.id === id);
               db.bizDocs[mode] = docs.filter(x => x.id !== id);
-              saveDB(); deleteExcelRowRemote(id); renderBizPage(main, mode); toast('Đã xóa sổ khỏi kho.', 'info');
+              if (target && target.docType === 'file') deleteBizFileBlob(id);
+              saveDB(); deleteExcelRowRemote(id); renderBizPage(main, mode); toast('Đã xóa khỏi kho.', 'info');
             };
           });
+          return;
+        }
+
+        // 2C. OPENED STORED FILE VIEWER WORKSPACE (MỞ FILE PDF / ẢNH / WORD / XML / MỌI LOẠI FILE)
+        if (activeDoc.docType === 'file') {
+          const vis = getBizFileVisual(activeDoc.fileExt, activeDoc.mimeType);
+          if (!activeDoc.meta) activeDoc.meta = { date: '', refCode: '', partner: '', amount: 0, note: '' };
+          const partnerLabel = mode === 'imports' || mode === 'debts' ? 'Nhà cung cấp' : 'Shop / Sàn TMĐT';
+          main.innerHTML = `
+            <div class="max-w-6xl mx-auto space-y-4 fade-in">
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <button id="bizBackStorageBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 shrink-0">
+                    <i data-lucide="arrow-left" class="w-4 h-4"></i> Quay lại kho
+                  </button>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="px-2 py-0.5 rounded-lg bg-${vis.color}-500/15 text-${vis.color}-300 text-[11px] font-bold uppercase shrink-0">${esc(vis.label)}</span>
+                      <input id="bizDocTitleInput" type="text" value="${esc(activeDoc.title || '')}" class="bg-transparent text-base sm:text-lg font-bold text-white outline-none border-b border-transparent focus:border-blue-500 px-1 min-w-0 w-full" />
+                    </div>
+                    <p class="text-[11px] text-slate-400 mt-0.5 px-1">${meta.title} · ${fmtSize(activeDoc.size)} · ${activeDoc.storageMode === 'idb' ? 'Lưu trên máy (>1.2MB)' : 'Đồng bộ Cloud'}</p>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button id="bizFileDownloadBtn" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Tải về máy</button>
+                  <button id="bizOpenNewTabBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="external-link" class="w-4 h-4"></i> Mở tab mới</button>
+                  <button id="bizFileDeleteBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-rose-500/20 border border-slate-700 text-rose-400 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="trash-2" class="w-4 h-4"></i> Xóa</button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div class="lg:col-span-2 glass-card rounded-2xl p-4 border border-slate-800">
+                  <div id="bizFilePreviewBox" class="min-h-[380px] flex flex-col items-center justify-center text-slate-400 text-xs">
+                    <i data-lucide="loader-2" class="w-6 h-6 animate-spin mb-2"></i> Đang mở xem trước tệp...
+                  </div>
+                </div>
+                <div class="glass-card rounded-2xl p-4 border border-slate-800 space-y-3 h-fit">
+                  <h3 class="text-sm font-bold text-white flex items-center gap-2"><i data-lucide="tag" class="w-4 h-4 text-${meta.color}-400"></i> Thông tin chứng từ</h3>
+                  <div class="space-y-2.5 text-xs">
+                    <div>
+                      <label class="text-slate-400 block mb-1">Ngày chứng từ</label>
+                      <input data-fmeta="date" type="date" value="${esc(activeDoc.meta.date || '')}" class="biz-fmeta w-full px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 text-slate-100" />
+                    </div>
+                    <div>
+                      <label class="text-slate-400 block mb-1">Mã đơn / Số hóa đơn VAT</label>
+                      <input data-fmeta="refCode" type="text" value="${esc(activeDoc.meta.refCode || '')}" placeholder="VD: HD-00123 / 241219ABC..." class="biz-fmeta w-full px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 text-cyan-200 font-mono" />
+                    </div>
+                    <div>
+                      <label class="text-slate-400 block mb-1">${partnerLabel}</label>
+                      <input data-fmeta="partner" type="text" value="${esc(activeDoc.meta.partner || '')}" placeholder="Nhập tên ${partnerLabel.toLowerCase()}..." class="biz-fmeta w-full px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 text-slate-100" />
+                    </div>
+                    <div>
+                      <label class="text-slate-400 block mb-1">Số tiền trên chứng từ (đ)</label>
+                      <input data-fmeta="amount" type="number" min="0" step="1000" value="${activeDoc.meta.amount || 0}" class="biz-fmeta w-full px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 text-amber-200 text-right font-semibold" />
+                    </div>
+                    <div>
+                      <label class="text-slate-400 block mb-1">Ghi chú</label>
+                      <textarea data-fmeta="note" rows="4" placeholder="Ghi chú nội dung hóa đơn, tình trạng thanh toán..." class="biz-fmeta w-full px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 text-slate-200">${esc(activeDoc.meta.note || '')}</textarea>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+          lucide.createIcons();
+
+          document.getElementById('bizBackStorageBtn').onclick = () => { ui.activeBizDocId[mode] = null; renderBizPage(main, mode); };
+          document.getElementById('bizDocTitleInput').onchange = (e) => { activeDoc.title = e.target.value.trim() || activeDoc.fileName || 'Tệp không tên'; activeDoc.updatedAt = Date.now(); saveDB(); };
+          document.getElementById('bizFileDownloadBtn').onclick = () => downloadBizStoredFile(activeDoc);
+          document.getElementById('bizOpenNewTabBtn').onclick = () => openSectionInNewTab(meta.viewId, activeDoc.id);
+          document.getElementById('bizFileDeleteBtn').onclick = () => {
+            db.bizDocs[mode] = docs.filter(x => x.id !== activeDoc.id);
+            ui.activeBizDocId[mode] = null;
+            deleteBizFileBlob(activeDoc.id);
+            saveDB(); deleteExcelRowRemote(activeDoc.id); renderBizPage(main, mode);
+            toast('Đã xóa tệp khỏi kho.', 'info');
+          };
+          main.querySelectorAll('.biz-fmeta').forEach(el => {
+            el.oninput = () => {
+              const k = el.getAttribute('data-fmeta');
+              activeDoc.meta[k] = k === 'amount' ? (el.value === '' ? 0 : Number(el.value)) : el.value;
+              activeDoc.updatedAt = Date.now();
+              saveDB();
+            };
+          });
+
+          (async () => {
+            const box = document.getElementById('bizFilePreviewBox');
+            if (!box) return;
+            if (activeBizPreviewObjUrl) { try { URL.revokeObjectURL(activeBizPreviewObjUrl); } catch(_){} activeBizPreviewObjUrl = ''; }
+            const blob = await getBizStoredFileBlob(activeDoc);
+            const ext = (activeDoc.fileExt || '').toLowerCase();
+            const mime = (activeDoc.mimeType || '').toLowerCase();
+
+            if (!blob && !activeDoc.textPreview) {
+              box.innerHTML = `<div class="text-center space-y-2 p-6"><i data-lucide="hard-drive" class="w-10 h-10 text-amber-400 mx-auto"></i><p class="text-sm text-slate-200 font-medium">Tệp này (>1.2MB) được lưu trên thiết bị đã tải lên.</p><p class="text-xs text-slate-400">Hãy mở trên máy đã tải tệp để xem trực tiếp hoặc tải xuống.</p></div>`;
+              lucide.createIcons();
+              return;
+            }
+            const url = blob ? URL.createObjectURL(blob) : '';
+            if (url) activeBizPreviewObjUrl = url;
+
+            if (vis.cat === 'image' && url) {
+              box.innerHTML = `
+                <div class="w-full flex flex-col items-center gap-3">
+                  <img src="${url}" alt="${esc(activeDoc.title)}" class="max-h-[620px] max-w-full rounded-xl border border-slate-800 object-contain bg-slate-950/60" />
+                  <a href="${url}" target="_blank" rel="noopener" class="text-xs text-cyan-300 hover:underline flex items-center gap-1"><i data-lucide="maximize-2" class="w-3.5 h-3.5"></i> Mở ảnh cỡ lớn ở tab mới</a>
+                </div>`;
+            } else if ((mime === 'application/pdf' || ext === 'pdf') && url) {
+              box.innerHTML = `
+                <div class="w-full space-y-2">
+                  <iframe src="${url}" class="w-full h-[640px] rounded-xl bg-white border border-slate-700"></iframe>
+                  <div class="text-right"><a href="${url}" target="_blank" rel="noopener" class="text-xs text-cyan-300 hover:underline">Mở PDF toàn màn hình ở tab mới ↗</a></div>
+                </div>`;
+            } else if ((mime.startsWith('video/') || ['mp4','mov','webm','mkv'].includes(ext)) && url) {
+              box.innerHTML = `<video src="${url}" controls class="w-full max-h-[560px] rounded-xl bg-black"></video>`;
+            } else if ((mime.startsWith('audio/') || ['mp3','wav','m4a','ogg'].includes(ext)) && url) {
+              box.innerHTML = `<div class="w-full p-6 flex flex-col items-center gap-4"><i data-lucide="music" class="w-12 h-12 text-pink-400"></i><audio src="${url}" controls class="w-full max-w-md"></audio></div>`;
+            } else if (activeDoc.textPreview) {
+              box.innerHTML = `<pre class="w-full max-h-[600px] overflow-auto p-4 rounded-xl bg-slate-950/90 border border-slate-800 text-xs text-slate-200 font-mono whitespace-pre-wrap break-words">${esc(activeDoc.textPreview)}</pre>`;
+            } else {
+              box.innerHTML = `
+                <div class="text-center space-y-3 p-8">
+                  <div class="w-16 h-16 rounded-2xl bg-${vis.color}-500/15 text-${vis.color}-400 mx-auto flex items-center justify-center"><i data-lucide="${vis.icon}" class="w-8 h-8"></i></div>
+                  <div class="text-base font-bold text-white">${esc(activeDoc.fileName || activeDoc.title)}</div>
+                  <p class="text-xs text-slate-400">Định dạng .${esc((activeDoc.fileExt || 'file').toUpperCase())} · ${fmtSize(activeDoc.size)} — trình duyệt không xem trực tiếp định dạng này, bấm tải về để mở bằng ứng dụng trên máy.</p>
+                  <button id="bizPreviewDlBtn" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Tải tệp về máy</button>
+                </div>`;
+              const b = document.getElementById('bizPreviewDlBtn');
+              if (b) b.onclick = () => downloadBizStoredFile(activeDoc);
+            }
+            lucide.createIcons();
+          })();
           return;
         }
 
@@ -2468,7 +2889,7 @@
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <button id="bizAddRowBtn" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 shadow-lg"><i data-lucide="plus" class="w-4 h-4"></i> Thêm dòng</button>
-                <button id="bizImportBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="upload" class="w-4 h-4 text-blue-400"></i> Nhập Excel</button>
+                <button id="bizImportBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="upload" class="w-4 h-4 text-blue-400"></i> Nhập file</button>
                 <button id="bizExportDocBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Xuất .xlsx</button>
                 <button id="bizOpenNewTabBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="external-link" class="w-4 h-4"></i> Tab mới</button>
                 <button id="bizSyncBtn" class="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm font-medium flex items-center gap-1.5"><i data-lucide="cloud-upload" class="w-4 h-4 text-purple-400"></i> Đồng bộ</button>
@@ -2531,8 +2952,8 @@
         };
 
         document.getElementById('bizImportBtn').onclick = () => {
-          const inp = document.getElementById('excelSheetImportInput');
-          if (inp) { inp.value = ''; inp.onchange = (e) => handleBizImportFile(e.target.files[0], mode, activeDoc); inp.click(); }
+          const inp = document.getElementById('bizAnyFileInput');
+          if (inp) { inp.value = ''; inp.onchange = (e) => handleBizImportFiles(e.target.files, mode, activeDoc); inp.click(); }
         };
 
         const sInp = document.getElementById('bizSearchInput');
